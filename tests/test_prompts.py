@@ -3,8 +3,15 @@ from pathlib import Path
 
 import pytest
 
-from mas_deepr.prompts import load_prompt, save_compiled_prompt
+from mas_deepr.prompts import has_compiled_prompt, load_prompt, save_compiled_prompt
 from mas_deepr.prompts import registry as registry_module
+
+
+@pytest.fixture(autouse=True)
+def _no_compiled_dir_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every test starts from the default compiled-prompt location, even if
+    the shell running pytest has the override set."""
+    monkeypatch.delenv(registry_module.COMPILED_PROMPTS_DIR_ENV, raising=False)
 
 
 @pytest.mark.parametrize("role", ["manager", "browser", "synthesizer"])
@@ -100,3 +107,49 @@ def test_save_compiled_prompt_is_preferred(
     assert default.source == "hand_written"
     assert compiled.source == "dspy_compiled"
     assert compiled.instructions == "dspy-optimized text"
+
+
+def test_compiled_prompts_dir_override_writes_and_reads_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two models compiled one after the other keep separate prompts, and
+    the default compiled files are left alone."""
+    templates = tmp_path / "templates"
+    templates.mkdir()
+    monkeypatch.setattr(registry_module, "_TEMPLATES_DIR", templates)
+    (templates / "manager.yaml").write_text(
+        "role: manager\nversion: '0.1.0'\nsource: hand_written\n"
+        "instructions: |\n  hand-written text\n",
+        encoding="utf-8",
+    )
+    save_compiled_prompt("manager", "default slot", version="0")
+
+    for model in ("s4", "base"):
+        monkeypatch.setenv(
+            registry_module.COMPILED_PROMPTS_DIR_ENV, str(tmp_path / "dspy" / model)
+        )
+        path = save_compiled_prompt("manager", f"for {model}", version="1")
+        assert path == tmp_path / "dspy" / model / "manager.compiled.yaml"
+
+    for model in ("s4", "base"):
+        monkeypatch.setenv(
+            registry_module.COMPILED_PROMPTS_DIR_ENV, str(tmp_path / "dspy" / model)
+        )
+        assert load_prompt("manager", prefer_compiled=True).instructions == (
+            f"for {model}"
+        )
+        # Hand-written prompts still come from templates/.
+        assert load_prompt("manager").instructions.strip() == "hand-written text"
+
+    monkeypatch.delenv(registry_module.COMPILED_PROMPTS_DIR_ENV)
+    assert load_prompt("manager", prefer_compiled=True).instructions == "default slot"
+
+
+def test_override_dir_without_compiled_prompts_reports_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An empty override folder means "not compiled" -- which makes
+    run_milestone_eval.py refuse --prefer-compiled instead of silently using
+    hand-written prompts."""
+    monkeypatch.setenv(registry_module.COMPILED_PROMPTS_DIR_ENV, str(tmp_path / "x"))
+    assert has_compiled_prompt("manager") is False
