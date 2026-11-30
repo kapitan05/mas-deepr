@@ -3,7 +3,7 @@ import pytest
 
 from mas_deepr.config import Settings
 from mas_deepr.config.models import ModelSpec
-from mas_deepr.optimize.lm import build_dspy_lm
+from mas_deepr.optimize.lm import build_dspy_lm, preflight_check
 
 
 def test_build_dspy_lm_self_hosted_uses_slm_base_url() -> None:
@@ -96,3 +96,56 @@ def test_build_dspy_lm_missing_declared_key_fails_loudly(
 
     with pytest.raises(ValueError, match="WANDB_API_KEY"):
         build_dspy_lm(spec, settings)
+
+
+def test_build_dspy_lm_always_uses_chat_completions() -> None:
+    """DSPy 3.5 defaults to "auto" (Responses API for openai/ models), which
+    vLLM rejects for few-shot prompts -- see optimize/lm.py's docstring."""
+    settings = Settings(slm_base_url="http://localhost:9000/v1", slm_api_key="k")
+    for self_hosted in (True, False):
+        spec = ModelSpec(
+            key="m",
+            model_id="qwen4b-s4-rubrics-v4@100",
+            family="qwen3",
+            self_hosted=self_hosted,
+            api_base_url=None if self_hosted else "http://127.0.0.1:8000/v1",
+            api_key_env=None if self_hosted else "MAS_TEST_CHECKPOINT_KEY",
+        )
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setenv("MAS_TEST_CHECKPOINT_KEY", "EMPTY")
+            lm = build_dspy_lm(spec, settings)
+        assert lm.model_type == "chat"
+
+
+class _FakeLM:
+    model = "openai/fake@0"
+
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error
+        self.calls: list[list[dict[str, str]]] = []
+
+    def __call__(self, *, messages: list[dict[str, str]]) -> list[str]:
+        self.calls.append(messages)
+        if self.error is not None:
+            raise self.error
+        return ["OK"]
+
+
+def test_preflight_sends_a_few_shot_shaped_request() -> None:
+    lm = _FakeLM()
+    preflight_check(lm)
+    [messages] = lm.calls
+    assert [m["role"] for m in messages] == ["user", "assistant", "user"]
+
+
+def test_preflight_failure_stops_the_compile() -> None:
+    lm = _FakeLM(error=ValueError("400 Input should be a valid string"))
+    with pytest.raises(RuntimeError, match="preflight call to openai/fake@0 failed"):
+        preflight_check(lm)
+
+
+def test_preflight_requests_are_never_cache_hits() -> None:
+    lm = _FakeLM()
+    preflight_check(lm)
+    preflight_check(lm)
+    assert lm.calls[0][0]["content"] != lm.calls[1][0]["content"]
