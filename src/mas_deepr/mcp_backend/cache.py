@@ -18,6 +18,15 @@ from mas_deepr.tools.cache import WebCache
 
 F = TypeVar("F", bound=Callable[..., Awaitable[Any]])
 
+# Providers that never raise return these inline on failure. Caching one
+# would turn a transient error (timeout, Cloudflare page, 5xx) into a
+# permanent answer for that URL/query in every later run.
+FAILURE_PREFIXES = ("[fetch_failed:",)
+
+
+def is_failure(result: object) -> bool:
+    return isinstance(result, str) and result.startswith(FAILURE_PREFIXES)
+
 
 def cached(kind: str, cache: WebCache) -> Callable[[F], F]:
     """Decorator: cache an async provider function's result in ``cache``,
@@ -35,7 +44,8 @@ def cached(kind: str, cache: WebCache) -> Callable[[F], F]:
             if hit is not None:
                 return hit["value"]
             result = await func(*args, **kwargs)
-            cache.set(key, kind, {"value": result})
+            if not is_failure(result):
+                cache.set(key, kind, {"value": result})
             return result
 
         return wrapper  # type: ignore[return-value]

@@ -6,23 +6,51 @@ import logging
 
 import httpx
 from tenacity import (
+    RetryCallState,
     before_sleep_log,
     retry,
-    retry_if_exception_type,
+    retry_if_exception,
     stop_after_attempt,
-    wait_exponential,
+    wait_random_exponential,
 )
 
 logger = logging.getLogger(__name__)
 
 _API_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
 _RETRYABLE = (httpx.TransportError, httpx.TimeoutException)
+_MAX_RETRY_AFTER_S = 60.0
+_backoff = wait_random_exponential(multiplier=2, min=2, max=30)
+
+
+def _retryable(exc: BaseException) -> bool:
+    """Transport errors, 429 (rate limit) and 5xx. A 429 used to be raised
+    straight to the model as a failed tool call (24-29% of S2 calls in the
+    Eden generation runs)."""
+    if isinstance(exc, _RETRYABLE):
+        return True
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        return status == 429 or status >= 500
+    return False
+
+
+def _wait(state: RetryCallState) -> float:
+    """Honour ``Retry-After`` (seconds) when S2 sends it, else jittered
+    exponential backoff (jitter spreads retries of parallel rollouts)."""
+    exc = state.outcome.exception() if state.outcome else None
+    if isinstance(exc, httpx.HTTPStatusError):
+        header = exc.response.headers.get("retry-after", "")
+        try:
+            return min(max(float(header), 0.0), _MAX_RETRY_AFTER_S)
+        except ValueError:
+            pass
+    return float(_backoff(state))
 
 
 @retry(
-    stop=stop_after_attempt(3),
-    wait=wait_exponential(multiplier=1, min=1, max=10),
-    retry=retry_if_exception_type(_RETRYABLE),
+    stop=stop_after_attempt(6),
+    wait=_wait,
+    retry=retry_if_exception(_retryable),
     reraise=True,
     before_sleep=before_sleep_log(logger, logging.WARNING),
 )

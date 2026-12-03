@@ -28,7 +28,11 @@ from mas_deepr.mcp_backend.providers import (
     tavily,
     wikipedia,
 )
-from mas_deepr.mcp_backend.rate_limit import concurrency_limited, rate_limited
+from mas_deepr.mcp_backend.rate_limit import (
+    concurrency_limited,
+    rate_limited,
+    semantic_scholar_limit,
+)
 from mas_deepr.tools.cache import WebCache
 
 logger = logging.getLogger(__name__)
@@ -64,10 +68,12 @@ def build_server(settings: Settings) -> FastMCP:
         # limit. Scaling both numbers by 10 keeps the same average rate
         # (settings.semantic_scholar_rate_per_sec per second) while giving
         # the bucket capacity room for amount=1 acquisitions.
+        # Capacity 1, one token every 1/rate s: no bursts. The previous
+        # (rate*10 per 10 s) bucket let ~9 calls out at once after any idle
+        # gap, while a keyed S2 account allows 1 req/s -> burst 429s.
         rate_limited(
             "semantic_scholar",
-            max_rate=settings.semantic_scholar_rate_per_sec * 10,
-            time_period=10.0,
+            **semantic_scholar_limit(settings.semantic_scholar_rate_per_sec),
         )(
             functools.partial(
                 semantic_scholar.search,

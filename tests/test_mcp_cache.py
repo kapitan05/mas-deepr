@@ -62,3 +62,18 @@ async def test_cached_distinguishes_different_arguments(tmp_path: Path) -> None:
     await fake_search("q", max_results=3)
 
     assert len(calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_fetch_failure_is_not_cached(tmp_path: Path) -> None:
+    """A transient ``[fetch_failed: ...]`` must not become permanent."""
+    results = iter(["[fetch_failed: TimeoutError: slow]", "# page", "# other"])
+    cache = WebCache(tmp_path / "cache.sqlite3")
+
+    @cached("fetch", cache)
+    async def fake_fetch(url: str) -> str:
+        return next(results)
+
+    assert (await fake_fetch("u")).startswith("[fetch_failed:")
+    assert await fake_fetch("u") == "# page"  # retried, not served from cache
+    assert await fake_fetch("u") == "# page"  # success is cached

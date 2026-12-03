@@ -102,6 +102,19 @@ class ResearchPipeline:
     # directly) skips the finding/prefix caps in run_pipeline entirely --
     # byte-identical to the pre-B1 pipeline.
     context_budget: ContextBudget | None = None
+    # Explicit sampling options sent on every agent call (see
+    # Settings.llm_temperature). Empty = server defaults.
+    sampling: dict[str, float | int] = field(default_factory=dict)
+
+
+def sampling_options(settings: Settings) -> dict[str, float | int]:
+    """Only the sampling options that are set; never sends a None."""
+    options: dict[str, float | int | None] = {
+        "temperature": settings.llm_temperature,
+        "top_p": settings.llm_top_p,
+        "seed": settings.llm_seed,
+    }
+    return {k: v for k, v in options.items() if v is not None}
 
 
 @dataclass
@@ -342,6 +355,7 @@ def build_pipeline(
         mcp_client=mcp_client,
         browser_recovery=browser_recovery,
         context_budget=context_budget,
+        sampling=sampling_options(settings),
     )
 
 
@@ -427,14 +441,10 @@ async def _run_agent(
     # since it needs the exact tokens actually generated (not a
     # re-tokenization of the returned text, which can silently drift from
     # what was really sampled) to compute the training loss correctly.
-    run_options: ChatOptions | None = (
-        cast(
-            ChatOptions,
-            {"logprobs": True, "extra_body": {"return_token_ids": True}},
-        )
-        if capture_logprobs
-        else None
-    )
+    options: dict[str, object] = dict(pipeline.sampling)
+    if capture_logprobs:
+        options.update(logprobs=True, extra_body={"return_token_ids": True})
+    run_options: ChatOptions | None = cast(ChatOptions, options) if options else None
     # Proactive TPM pacing -- reserves estimated token budget before the
     # call goes out, so most 429s never happen (vs. llm_max_retries, which
     # only reacts after one already did). A no-op when the spec has no
