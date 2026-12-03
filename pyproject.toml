@@ -92,7 +92,7 @@ ignore_missing_imports = true
 # `# type: ignore` comments in test_rollout.py flagged "unused" once the
 # expressions they guard become untyped Any instead of art's real types).
 [[tool.mypy.overrides]]
-module = ["art.*", "torch.*", "transformers.*", "trl.*", "peft.*"]
+module = ["art.*", "torch.*", "transformers.*", "trl.*", "peft.*", "pyarrow.*"]
 ignore_missing_imports = true
 
 # r2 extra (boto3) -- optional like rl-art; storage/r2.py imports it lazily.
@@ -104,11 +104,12 @@ ignore_missing_imports = true
 # type errors only when checked against art's *real* types (rl-art extra
 # installed) -- under the override above (CI's default, no rl-art extra),
 # those expressions become untyped Any and the same comments are flagged
-# "unused" instead. Scoped to this one file, not the project-wide
+# "unused" instead (same for scripts/probe_training_api.py). Scoped to these
+# files, not the project-wide
 # warn_unused_ignores setting, since every other file's ignores stay
 # meaningful either way.
 [[tool.mypy.overrides]]
-module = ["test_rollout"]
+module = ["test_rollout", "probe_training_api"]
 warn_unused_ignores = false
 
 [tool.pytest.ini_options]
