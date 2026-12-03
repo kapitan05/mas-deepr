@@ -159,7 +159,7 @@ async def _create_model(
         model = await backend._client.models.create(
             project=project, name=name, base_model=base_model, return_existing=False
         )
-    except Exception as exc:  # noqa: BLE001 -- diagnostic: report and move on
+    except Exception as exc:
         print(f"  [model         ] could not create {name}: {_describe_error(exc)}")
         return None
     print(
@@ -183,7 +183,7 @@ async def _try_create(
             trajectory_groups=groups,
             experimental_config=config,  # type: ignore[arg-type]
         )
-    except Exception as exc:  # noqa: BLE001 -- diagnostic: report and move on
+    except Exception as exc:
         print(
             f"  [{label:<14}] REJECTED {time.monotonic() - t0:5.1f}s "
             f"{_describe_error(exc)}"
@@ -207,7 +207,7 @@ async def _watch_job(backend: ServerlessBackend, job_id: str, timeout_s: float) 
                 print(f"      event {event.type}: {json.dumps(event.data)[:400]}")
                 if event.type in ("training_ended", "training_failed"):
                     return event.type
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             print(f"      could not read events: {_describe_error(exc)}")
             return "events_unreadable"
     return "still_running_at_timeout"
@@ -326,7 +326,7 @@ async def main() -> None:
             try:
                 await backend._client.models.delete(model_id=m.id)
                 print(f"  [cleanup       ] deleted {m.name}")
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 print(
                     f"  [cleanup       ] could NOT delete {m.name} -- remove it in "
                     f"the W&B UI: {_describe_error(exc)}"
