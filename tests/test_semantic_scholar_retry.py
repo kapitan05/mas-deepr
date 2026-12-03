@@ -73,3 +73,20 @@ async def test_limiter_has_no_burst() -> None:
         await hit()
     gaps = [b - a for a, b in itertools.pairwise(calls)]
     assert min(gaps) >= 0.04  # old (rate*10 per 10 s) bucket: gaps ~0
+
+
+@respx.mock
+async def test_every_retry_attempt_is_paced() -> None:
+    """Backoff sleep is patched to 0, so any gap between attempts comes from
+    the limiter: retries must not bypass pacing."""
+    sent: list[float] = []
+
+    def record(request: httpx.Request) -> httpx.Response:
+        sent.append(time.monotonic())
+        return httpx.Response(429) if len(sent) < 3 else httpx.Response(200, json=_OK)
+
+    respx.get(semantic_scholar._API_URL).mock(side_effect=record)
+    await semantic_scholar.search("q", max_results=5, api_key=None, rate_per_sec=20.0)
+    gaps = [b - a for a, b in itertools.pairwise(sent)]
+    assert len(sent) == 3
+    assert min(gaps) >= 0.04  # 1 / 20 req/s

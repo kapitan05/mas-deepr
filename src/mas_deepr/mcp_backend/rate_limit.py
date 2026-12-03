@@ -47,7 +47,7 @@ _LIMITERS: dict[tuple[str, int], AsyncLimiter] = {}
 _SEMAPHORES: dict[tuple[str, int], asyncio.Semaphore] = {}
 
 
-def _limiter_for(provider: str, max_rate: float, time_period: float) -> AsyncLimiter:
+def limiter_for(provider: str, max_rate: float, time_period: float) -> AsyncLimiter:
     key = (provider, id(asyncio.get_running_loop()))
     if key not in _LIMITERS:
         _LIMITERS[key] = AsyncLimiter(max_rate, time_period)
@@ -83,7 +83,7 @@ def rate_limited(
     def decorator(func: F) -> F:
         @functools.wraps(func)
         async def wrapper(*args: Any, **kwargs: Any) -> Any:
-            limiter = _limiter_for(provider, max_rate, time_period)
+            limiter = limiter_for(provider, max_rate, time_period)
             async with limiter:
                 return await func(*args, **kwargs)
 

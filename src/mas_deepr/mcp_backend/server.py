@@ -28,11 +28,7 @@ from mas_deepr.mcp_backend.providers import (
     tavily,
     wikipedia,
 )
-from mas_deepr.mcp_backend.rate_limit import (
-    concurrency_limited,
-    rate_limited,
-    semantic_scholar_limit,
-)
+from mas_deepr.mcp_backend.rate_limit import concurrency_limited, rate_limited
 from mas_deepr.tools.cache import WebCache
 
 logger = logging.getLogger(__name__)
@@ -59,26 +55,15 @@ def build_server(settings: Settings) -> FastMCP:
         )(crawl4ai_fetch.fetch)
     )
     _s2 = cached("s2", cache)(
-        # aiolimiter's AsyncLimiter treats max_rate as a bucket *capacity*,
-        # not a bare rate: `async with limiter` acquires amount=1 by
-        # default, and acquire() requires 0 <= amount <= max_rate --
-        # confirmed live that AsyncLimiter(0.9, 1.0) makes every single
-        # acquire() raise "Amount must be a number between 0 and the
-        # maximum capacity" (0.9 < 1), a hard 100% failure, not a rate
-        # limit. Scaling both numbers by 10 keeps the same average rate
-        # (settings.semantic_scholar_rate_per_sec per second) while giving
-        # the bucket capacity room for amount=1 acquisitions.
-        # Capacity 1, one token every 1/rate s: no bursts. The previous
-        # (rate*10 per 10 s) bucket let ~9 calls out at once after any idle
-        # gap, while a keyed S2 account allows 1 req/s -> burst 429s.
-        rate_limited(
-            "semantic_scholar",
-            **semantic_scholar_limit(settings.semantic_scholar_rate_per_sec),
-        )(
-            functools.partial(
-                semantic_scholar.search,
-                api_key=settings.semantic_scholar_api_key or None,
-            )
+        # Pacing lives inside the provider: every HTTP attempt (retries
+        # included) takes a token from a burst-free bucket (capacity 1, one
+        # token per 1/rate s). The previous (rate*10 per 10 s) bucket let ~9
+        # calls out at once after any idle gap, while a keyed S2 account
+        # allows 1 req/s -> burst 429s. See semantic_scholar._s2_get.
+        functools.partial(
+            semantic_scholar.search,
+            api_key=settings.semantic_scholar_api_key or None,
+            rate_per_sec=settings.semantic_scholar_rate_per_sec,
         )
     )
     _pubmed = cached("pubmed", cache)(

@@ -14,6 +14,8 @@ from tenacity import (
     wait_random_exponential,
 )
 
+from mas_deepr.mcp_backend.rate_limit import limiter_for, semantic_scholar_limit
+
 logger = logging.getLogger(__name__)
 
 _API_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
@@ -54,7 +56,20 @@ def _wait(state: RetryCallState) -> float:
     reraise=True,
     before_sleep=before_sleep_log(logger, logging.WARNING),
 )
-async def _s2_get(query: str, max_results: int, api_key: str | None) -> dict:
+async def _s2_get(
+    query: str, max_results: int, api_key: str | None, rate_per_sec: float | None
+) -> dict:
+    """One HTTP attempt per call; tenacity re-calls it, so every attempt --
+    retries included -- takes its own limiter token. (Retrying inside one
+    token let retries bypass pacing: live replay 2026-12-03 still saw 8-13%
+    429s at 8 concurrent callers.)"""
+    if rate_per_sec is None:
+        return await _s2_request(query, max_results, api_key)
+    async with limiter_for("semantic_scholar", **semantic_scholar_limit(rate_per_sec)):
+        return await _s2_request(query, max_results, api_key)
+
+
+async def _s2_request(query: str, max_results: int, api_key: str | None) -> dict:
     headers = {"x-api-key": api_key} if api_key else {}
     async with httpx.AsyncClient(timeout=15.0) as client:
         resp = await client.get(
@@ -72,10 +87,14 @@ async def _s2_get(query: str, max_results: int, api_key: str | None) -> dict:
 
 
 async def search(
-    query: str, *, max_results: int, api_key: str | None
+    query: str,
+    *,
+    max_results: int,
+    api_key: str | None,
+    rate_per_sec: float | None = None,
 ) -> list[dict[str, str]]:
     """Semantic Scholar paper search, normalized to ``{"title","url","snippet"}``."""
-    data = await _s2_get(query, max_results, api_key)
+    data = await _s2_get(query, max_results, api_key, rate_per_sec)
     hits = [
         {
             "title": p.get("title") or "",
