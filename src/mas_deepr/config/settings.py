@@ -68,6 +68,13 @@ class Settings(BaseSettings):
     # resilience.
     llm_request_timeout_s: float = 60.0
     llm_max_retries: int = 3
+    # Sampling for every agent call. None = server default (Qwen3 served by
+    # vLLM uses generation_config.json: temperature 0.7, top_p 0.8), which
+    # left eval runs unreproducible and undocumented. Set them explicitly
+    # for evals; never set llm_seed for GRPO groups (identical rollouts).
+    llm_temperature: float | None = None
+    llm_top_p: float | None = None
+    llm_seed: int | None = None
 
     # Tools -- served through the MCP tool backend (mcp_backend/), not
     # called in-process. SearXNG (search) + Crawl4AI (fetch) are the
