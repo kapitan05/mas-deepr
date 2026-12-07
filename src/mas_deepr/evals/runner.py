@@ -205,6 +205,7 @@ async def generate_benchmark(
                         max_sub_queries=max_sub_queries,
                         max_tool_calls_per_query=max_tool_calls_per_query,
                         memory=memory,
+                        answer_mode=question.answer_mode,
                     )
                 record = EvalRecord(
                     question_id=question.question_id,

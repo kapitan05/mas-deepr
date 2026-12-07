@@ -128,3 +128,33 @@ def test_wikipedia_only_config_for_ban_risk_free_run(
     tool_names = {t.name for t in pipeline.browser.default_options["tools"]}
     assert "web_search" not in tool_names
     assert "wikipedia_search" in tool_names
+
+
+def test_build_pipeline_wires_short_and_long_synthesizers(
+    settings: Settings, tmp_path: Path
+) -> None:
+    from mas_deepr.prompts import SYNTHESIZER_OUTPUT_CONTRACTS
+
+    pipeline = build_pipeline(
+        spec=get_model("gpt-4.1"), settings=settings, tracker=_tracker(tmp_path)
+    )
+    assert pipeline.synthesizer_long is not None
+    short_instr = pipeline.synthesizer.default_options["instructions"]
+    long_instr = pipeline.synthesizer_long.default_options["instructions"]
+    assert short_instr.endswith(SYNTHESIZER_OUTPUT_CONTRACTS["short_form"])
+    assert long_instr.endswith(SYNTHESIZER_OUTPUT_CONTRACTS["long_form"])
+    assert len(pipeline.synthesizer_long.default_options["tools"]) == 1
+
+    no_code_spec = ModelSpec(
+        key="no-code",
+        model_id="whatever",
+        family="frontier",
+        self_hosted=False,
+        api_key_env="OPENAI_API_KEY",
+        supports_code_exec=False,
+    )
+    no_code_pipeline = build_pipeline(
+        spec=no_code_spec, settings=settings, tracker=_tracker(tmp_path)
+    )
+    assert no_code_pipeline.synthesizer_long is not None
+    assert no_code_pipeline.synthesizer_long.default_options["tools"] == []

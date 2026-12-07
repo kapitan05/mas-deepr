@@ -424,6 +424,7 @@ async def _run_rollout_pipeline(
         question.prompt,
         question_id=question.question_id,
         capture_logprobs=True,
+        answer_mode=question.answer_mode,
     )
 
 

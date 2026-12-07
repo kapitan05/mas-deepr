@@ -53,7 +53,7 @@ from mas_deepr.llm.rate_limit import (
 )
 from mas_deepr.memory import MemoryStrategy, PassRecord, StatelessStrategy
 from mas_deepr.memory.base import BranchTrajectory, MainThreadState
-from mas_deepr.prompts import load_prompt
+from mas_deepr.prompts import AnswerMode, load_prompt
 from mas_deepr.telemetry import TelemetryTracker, Timer, usage_from_response
 from mas_deepr.telemetry.tracing import (
     agent_display,
@@ -88,6 +88,11 @@ class ResearchPipeline:
     synthesizer: Agent
     spec: ModelSpec
     tracker: TelemetryTracker
+    # Optional long-form Synthesizer (no forced ``FINAL ANSWER:`` contract) used
+    # when ``run_pipeline(..., answer_mode="long_form")`` is called; None
+    # falls back to ``synthesizer`` for unit tests building ResearchPipeline
+    # directly.
+    synthesizer_long: Agent | None = None
     compressor: Agent | None = None
     # Proactive TPM pacing (llm/rate_limit.py) -- a NullTpmLimiter when
     # spec.tpm_limit is unset, so _run_agent never needs to branch on
@@ -134,6 +139,7 @@ class PipelineResult:
     raw_findings: list[str] = field(default_factory=list)
     pass_records: list[PassRecord] = field(default_factory=list)
     memory_strategy: str = "stateless"
+    answer_mode: AnswerMode = "short_form"
     # Real per-role message traces, one (role, AgentTurn) pair per actual
     # agent.run() call, in the exact order they happened -- a single
     # chronological list, not per-role lists, because a memory strategy can
@@ -318,7 +324,7 @@ def build_pipeline(
     synthesizer = Agent(
         client,
         instructions=load_prompt(
-            "synthesizer", prefer_compiled=prefer_compiled
+            "synthesizer", prefer_compiled=prefer_compiled, answer_mode="short_form"
         ).instructions,
         name="synthesizer",
         # Dropped, not just discouraged via prompt, for models that can't
@@ -326,6 +332,15 @@ def build_pipeline(
         # that offering it anyway produces malformed tool-call-shaped text
         # as the "final answer" instead of either a real tool call or a
         # real (if unverified) answer.
+        tools=[make_code_exec_tool()] if spec.supports_code_exec else [],
+        **tool_role_kwargs,
+    )
+    synthesizer_long = Agent(
+        client,
+        instructions=load_prompt(
+            "synthesizer", prefer_compiled=prefer_compiled, answer_mode="long_form"
+        ).instructions,
+        name="synthesizer_long",
         tools=[make_code_exec_tool()] if spec.supports_code_exec else [],
         **tool_role_kwargs,
     )
@@ -355,6 +370,7 @@ def build_pipeline(
         manager=manager,
         browser=browser,
         synthesizer=synthesizer,
+        synthesizer_long=synthesizer_long,
         spec=spec,
         tracker=tracker,
         compressor=compressor,
@@ -665,6 +681,7 @@ async def run_pipeline(
     max_tool_calls_per_query: int = 8,
     memory: MemoryStrategy | None = None,
     capture_logprobs: bool = False,
+    answer_mode: AnswerMode = "short_form",
 ) -> PipelineResult:
     """Run one question end-to-end through Manager -> Browser* -> Synthesizer.
 
@@ -717,6 +734,7 @@ async def run_pipeline(
                 question_id=question_id,
                 question=question,
                 memory_strategy=strategy.name,
+                answer_mode=answer_mode,
                 context_stats=stats,
                 tool_guard_stats=tool_stats,
             )
@@ -851,9 +869,15 @@ async def run_pipeline(
                     f"Sub-question: {sq}\nFindings: {f}"
                     for sq, f in zip(sub_questions, pass_findings, strict=True)
                 )
+                synth_agent = (
+                    pipeline.synthesizer_long
+                    if answer_mode == "long_form"
+                    and pipeline.synthesizer_long is not None
+                    else pipeline.synthesizer
+                )
                 synth_turn = await _run_agent(
                     pipeline,
-                    pipeline.synthesizer,
+                    synth_agent,
                     synth_prompt,
                     role="synthesizer",
                     question_id=question_id,

@@ -356,3 +356,57 @@ async def test_role_turns_keep_original_leaked_text(tmp_path: Path) -> None:
     assert roles == ["manager", "browser", "browser_recovery", "synthesizer"]
     browser_turn = result.role_turns[1][1]
     assert browser_turn.text == _LEAK
+
+
+@pytest.mark.asyncio
+async def test_run_pipeline_dispatches_synthesizer_long_in_long_form_mode(
+    tmp_path: Path,
+) -> None:
+    manager = _FakeAgent(["1. What is X?"])
+    browser = _FakeAgent(["Finding for X"])
+    synth_short = _FakeAgent(["Short answer\nFINAL ANSWER: X"])
+    synth_long = _FakeAgent(["Comprehensive long-form report on X."])
+    tracker = TelemetryTracker(tmp_path / "telemetry.jsonl", run_id="lf", phase="dev")
+    pipeline = ResearchPipeline(
+        manager=cast(Agent, manager),
+        browser=cast(Agent, browser),
+        synthesizer=cast(Agent, synth_short),
+        synthesizer_long=cast(Agent, synth_long),
+        spec=_SPEC,
+        tracker=tracker,
+    )
+
+    result = await run_pipeline(
+        pipeline, "explain X", question_id="q_long", answer_mode="long_form"
+    )
+    assert result.answer_mode == "long_form"
+    assert result.final_answer == "Comprehensive long-form report on X."
+    assert len(synth_long.calls) == 1
+    assert synth_short.calls == []
+    telemetry = read_telemetry(tmp_path / "telemetry.jsonl")
+    assert sorted(telemetry["role"].to_list()) == ["browser", "manager", "synthesizer"]
+
+
+@pytest.mark.asyncio
+async def test_run_pipeline_long_form_falls_back_when_synthesizer_long_missing(
+    tmp_path: Path,
+) -> None:
+    manager = _FakeAgent(["1. What is X?"])
+    browser = _FakeAgent(["Finding for X"])
+    synth_short = _FakeAgent(["Fallback answer"])
+    tracker = TelemetryTracker(tmp_path / "telemetry.jsonl", run_id="fb", phase="dev")
+    pipeline = ResearchPipeline(
+        manager=cast(Agent, manager),
+        browser=cast(Agent, browser),
+        synthesizer=cast(Agent, synth_short),
+        synthesizer_long=None,
+        spec=_SPEC,
+        tracker=tracker,
+    )
+
+    result = await run_pipeline(
+        pipeline, "explain X", question_id="q_fb", answer_mode="long_form"
+    )
+    assert result.answer_mode == "long_form"
+    assert result.final_answer == "Fallback answer"
+    assert len(synth_short.calls) == 1

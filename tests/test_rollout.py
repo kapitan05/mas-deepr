@@ -1098,3 +1098,66 @@ async def test_evolving_rubrics_flag_ignored_for_exact_match_questions(
     )
     assert calls[0] == 4
     assert len(group.trajectories) == 4
+
+
+@pytest.mark.asyncio
+async def test_rollout_passes_answer_mode_per_question_type(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mas_deepr.agents.topology import PipelineResult
+    from mas_deepr.data.schema import Question, RubricCriterion
+    from mas_deepr.rl import rollout as rollout_mod
+
+    seen_modes: dict[str, object] = {}
+
+    async def recording_run_pipeline(
+        pipeline: object, prompt: str, *, question_id: str, **kwargs: object
+    ) -> PipelineResult:
+        seen_modes[question_id] = kwargs.get("answer_mode")
+        return PipelineResult(
+            question_id=question_id,
+            question=prompt,
+            final_answer="FINAL ANSWER: Paris",
+        )
+
+    monkeypatch.setattr(
+        rollout_mod, "build_pipeline", lambda **kwargs: _RecordingPipeline()
+    )
+    monkeypatch.setattr(rollout_mod, "run_pipeline", recording_run_pipeline)
+
+    class _MockJudge:
+        async def grade_research_rubrics(
+            self, **kwargs: object
+        ) -> tuple[float, list[dict[str, object]]]:
+            return 1.0, [{"criterion": "c", "satisfied": True}]
+
+    model = _make_model(monkeypatch)
+    _, tracker = _fake_judge_and_tracker()
+
+    short_q = Question(
+        question_id="q_short",
+        source="musique",
+        split="train",
+        prompt="p",
+        answer="Paris",
+    )
+    long_q = Question(
+        question_id="q_long",
+        source="dr_tulu_rl_data",
+        split="train",
+        prompt="p",
+        rubrics=[RubricCriterion(criterion="c", weight=1.0, axis="a")],
+    )
+    await rollout_mod.rollout_fn(
+        model,  # type: ignore[arg-type]
+        short_q,
+        judge=_MockJudge(),  # type: ignore[arg-type]
+        tracker=tracker,  # type: ignore[arg-type]
+    )
+    await rollout_mod.rollout_fn(
+        model,  # type: ignore[arg-type]
+        long_q,
+        judge=_MockJudge(),  # type: ignore[arg-type]
+        tracker=tracker,  # type: ignore[arg-type]
+    )
+    assert seen_modes == {"q_short": "short_form", "q_long": "long_form"}
