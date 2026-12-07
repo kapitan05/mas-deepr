@@ -7,6 +7,7 @@ switching a role between hand-written and DSPy-optimized prompts is a flag,
 not a code change.
 """
 
+import re
 from pathlib import Path
 from typing import Literal
 
@@ -50,6 +51,21 @@ OUTPUT_CONTRACTS: dict[str, str] = {
 }
 
 
+# The Synthesizer's run_python hint. Removed by ``load_prompt(code_exec=
+# False)`` when the tool isn't offered (ModelSpec.supports_code_exec=False,
+# GRPO rollouts): a prompt naming a tool the agent doesn't have invites calls
+# to a non-existent function. Whitespace-insensitive so it also matches the
+# YAML-folded compiled variant.
+_CODE_EXEC_HINT = re.compile(
+    r"Use\s+the\s+run_python\s+tool\s+if\s+a\s+calculation,.*?eyeballed\.\s*",
+    re.DOTALL,
+)
+
+
+def without_code_exec_hint(instructions: str) -> str:
+    return _CODE_EXEC_HINT.sub("", instructions, count=1)
+
+
 class PromptTemplate(BaseModel):
     role: str
     version: str
@@ -72,13 +88,16 @@ def load_prompt(
     *,
     prefer_compiled: bool = False,
     answer_mode: AnswerMode = "short_form",
+    code_exec: bool = True,
 ) -> PromptTemplate:
     """Load a role's prompt, optionally preferring a DSPy-compiled variant.
 
     For ``role == "synthesizer"``, appends the output contract matching
     ``answer_mode`` (``"short_form"`` -> ``FINAL ANSWER: <terse answer>``;
     ``"long_form"`` -> thorough cited report with no terse line). Other roles
-    append any ``OUTPUT_CONTRACTS`` entry unchanged.
+    append any ``OUTPUT_CONTRACTS`` entry unchanged. ``code_exec=False``
+    drops the run_python hint (tool not offered); ``True`` leaves the prompt
+    byte-identical.
     """
     if role == "synthesizer" and answer_mode not in SYNTHESIZER_OUTPUT_CONTRACTS:
         raise ValueError(
@@ -93,6 +112,10 @@ def load_prompt(
         raise FileNotFoundError(f"No prompt template for role={role!r} at {path}")
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     template = PromptTemplate.model_validate(data)
+    if not code_exec:
+        template = template.model_copy(
+            update={"instructions": without_code_exec_hint(template.instructions)}
+        )
     contract = (
         SYNTHESIZER_OUTPUT_CONTRACTS[answer_mode]
         if role == "synthesizer"

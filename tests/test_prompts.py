@@ -125,3 +125,17 @@ def test_answer_mode_leaves_other_roles_unchanged(role: str) -> None:
     assert load_prompt(role, answer_mode="short_form") == load_prompt(
         role, answer_mode="long_form"
     )
+
+
+def test_code_exec_hint_dropped_only_when_tool_not_offered() -> None:
+    from mas_deepr.prompts import load_prompt
+    from mas_deepr.prompts.registry import has_compiled_prompt
+
+    with_tool = load_prompt("synthesizer").instructions
+    without = load_prompt("synthesizer", code_exec=False).instructions
+    assert "run_python" in with_tool and "run_python" not in without
+    assert without.startswith(with_tool.split("Use the run_python")[0].rstrip()[:40])
+    assert "FINAL ANSWER:" in without  # output contract still appended
+    if has_compiled_prompt("synthesizer"):
+        compiled = load_prompt("synthesizer", prefer_compiled=True, code_exec=False)
+        assert "run_python" not in compiled.instructions

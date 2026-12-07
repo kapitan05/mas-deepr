@@ -58,6 +58,15 @@ class ModelSpec(BaseModel):
     # only the first call of any multi-call reply, so the history always
     # stays renderable.
     single_tool_call_per_turn: bool = False
+    # Budget-exhausted final Browser call: keep the tools (tool_choice=
+    # "none") and put the "answer now" nudge in the last tool result, so the
+    # request extends the previous prompt token-for-token (one GRPO training
+    # sequence; same shape as SFT records). Off by default: gpt-oss behind
+    # vLLM's harmony parser ignores tool_choice="none" (2/3 final turns
+    # still returned tool calls, 1 endpoint error -- live 2026-12-07), so the
+    # old path (no tools + user nudge) stays the default. Turn on for the
+    # trained student (Qwen3 + hermes parser). See agents/tool_call_guard.py.
+    final_turn_keeps_tools: bool = False
 
     def resolved_api_key(self) -> str | None:
         """The API key for this spec, read from ``api_key_env`` if set."""
@@ -295,6 +304,7 @@ _BEHAVIOUR_FIELDS = (
     "supports_native_tools",
     "supports_code_exec",
     "single_tool_call_per_turn",
+    "final_turn_keeps_tools",
     "context_window_tokens",
 )
 

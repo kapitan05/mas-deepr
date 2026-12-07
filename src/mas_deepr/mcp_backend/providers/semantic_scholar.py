@@ -3,6 +3,7 @@ optional key raises the rate limit but isn't needed to function).
 """
 
 import logging
+from typing import Any, cast
 
 import httpx
 from tenacity import (
@@ -92,9 +93,16 @@ async def search(
     max_results: int,
     api_key: str | None,
     rate_per_sec: float | None = None,
+    max_attempts: int | None = None,
 ) -> list[dict[str, str]]:
-    """Semantic Scholar paper search, normalized to ``{"title","url","snippet"}``."""
-    data = await _s2_get(query, max_results, api_key, rate_per_sec)
+    """Semantic Scholar paper search, normalized to ``{"title","url","snippet"}``.
+
+    ``max_attempts`` caps retries (default 6) -- lower when a fallback
+    provider takes over (see ``search_with_fallback``)."""
+    get = _s2_get
+    if max_attempts is not None:
+        get = cast(Any, _s2_get).retry_with(stop=stop_after_attempt(max_attempts))
+    data = await get(query, max_results, api_key, rate_per_sec)
     hits = [
         {
             "title": p.get("title") or "",
@@ -105,3 +113,44 @@ async def search(
     ]
     logger.info("semantic_scholar_search query=%r hits=%d", query, len(hits))
     return hits
+
+
+async def search_with_fallback(
+    query: str,
+    *,
+    max_results: int,
+    api_key: str | None,
+    rate_per_sec: float | None = None,
+    attempts: int = 2,
+    fallback: str = "openalex",
+    openalex_api_key: str | None = None,
+) -> list[dict[str, str]]:
+    """S2 first; after ``attempts`` failed tries, OpenAlex (same output
+    format). ``fallback="none"`` keeps the S2-only behaviour (6 attempts).
+
+    Why: S2 rate-limits our keyed traffic most of the time (live 2026-12-07:
+    12/40 OK at 1 query / 3 s), so the paper tool returned errors the model
+    read as "no papers"."""
+    from mas_deepr.mcp_backend.providers import openalex
+
+    if fallback == "none":
+        return await search(
+            query, max_results=max_results, api_key=api_key, rate_per_sec=rate_per_sec
+        )
+    try:
+        return await search(
+            query,
+            max_results=max_results,
+            api_key=api_key,
+            rate_per_sec=rate_per_sec,
+            max_attempts=attempts,
+        )
+    except Exception as exc:
+        logger.warning(
+            "semantic_scholar failed (%s); served by %s", type(exc).__name__, fallback
+        )
+    if fallback != "openalex":
+        raise ValueError(f"unknown semantic_scholar fallback {fallback!r}")
+    return await openalex.search(
+        query, max_results=max_results, api_key=openalex_api_key
+    )

@@ -234,7 +234,8 @@ def build_pipeline(
     tool_role_kwargs: dict[str, Any] = {
         "middleware": [
             ToolCallGuardMiddleware(
-                single_tool_call_per_turn=spec.single_tool_call_per_turn
+                single_tool_call_per_turn=spec.single_tool_call_per_turn,
+                final_turn_keeps_tools=spec.final_turn_keeps_tools,
             ),
             *guard_kwargs.get("middleware", []),
         ]
@@ -324,7 +325,10 @@ def build_pipeline(
     synthesizer = Agent(
         client,
         instructions=load_prompt(
-            "synthesizer", prefer_compiled=prefer_compiled, answer_mode="short_form"
+            "synthesizer",
+            prefer_compiled=prefer_compiled,
+            answer_mode="short_form",
+            code_exec=spec.supports_code_exec,
         ).instructions,
         name="synthesizer",
         # Dropped, not just discouraged via prompt, for models that can't
@@ -338,7 +342,10 @@ def build_pipeline(
     synthesizer_long = Agent(
         client,
         instructions=load_prompt(
-            "synthesizer", prefer_compiled=prefer_compiled, answer_mode="long_form"
+            "synthesizer",
+            prefer_compiled=prefer_compiled,
+            answer_mode="long_form",
+            code_exec=spec.supports_code_exec,
         ).instructions,
         name="synthesizer_long",
         tools=[make_code_exec_tool()] if spec.supports_code_exec else [],
