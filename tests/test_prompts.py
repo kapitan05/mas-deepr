@@ -100,3 +100,28 @@ def test_save_compiled_prompt_is_preferred(
     assert default.source == "hand_written"
     assert compiled.source == "dspy_compiled"
     assert compiled.instructions == "dspy-optimized text"
+
+
+@pytest.mark.parametrize("prefer_compiled", [False, True])
+def test_synthesizer_long_form_omits_final_answer_contract(
+    prefer_compiled: bool,
+) -> None:
+    instructions = load_prompt(
+        "synthesizer", prefer_compiled=prefer_compiled, answer_mode="long_form"
+    ).instructions
+    assert instructions.endswith(
+        registry_module.SYNTHESIZER_OUTPUT_CONTRACTS["long_form"]
+    )
+    assert "FINAL ANSWER: <terse answer>" not in instructions
+
+
+def test_synthesizer_invalid_answer_mode_raises() -> None:
+    with pytest.raises(ValueError, match="answer_mode"):
+        load_prompt("synthesizer", answer_mode="invalid")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("role", ["manager", "browser"])
+def test_answer_mode_leaves_other_roles_unchanged(role: str) -> None:
+    assert load_prompt(role, answer_mode="short_form") == load_prompt(
+        role, answer_mode="long_form"
+    )

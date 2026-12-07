@@ -8,23 +8,29 @@ not a code change.
 """
 
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel
 
 _TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 
+AnswerMode = Literal["short_form", "long_form"]
+
 # Fixed output contracts, appended by ``load_prompt`` to a role's prompt
 # whatever its source (hand-written or DSPy-compiled), so no prompt
-# optimization can drop them. The Synthesizer's FINAL ANSWER line is what
-# evals/graders.py::extract_final_answer parses for exact-match/F1 scoring.
-# DSPy never sees it: MIPROv2 only optimizes optimize/signatures.py's
-# SynthesizerSignature (whose structured ``final_answer`` field the compile
-# metric reads directly), and optimize/render.py builds the compiled prompt
-# from that alone -- so the compiled Synthesizer prompt used to ship without
-# this line, and exact match silently fell back to grading the whole response.
-OUTPUT_CONTRACTS: dict[str, str] = {
-    "synthesizer": (
+# optimization can drop them.
+#
+# Short-form tasks (FRAMES, MuSiQue, HotpotQA, BrowseComp) need a terse
+# ``FINAL ANSWER:`` line that ``evals/graders.py::extract_final_answer`` can
+# match against a short gold string. Long-form rubric tasks (ResearchQA,
+# HealthBench, ResearchRubrics, DR-Tulu paper rubrics) are graded on the full
+# response and should produce a thorough cited report without forcing a terse
+# final line. DSPy never sees either contract: MIPROv2 only optimizes
+# ``optimize/signatures.py::SynthesizerSignature``, and ``optimize/render.py``
+# builds ``synthesizer.compiled.yaml`` from that alone.
+SYNTHESIZER_OUTPUT_CONTRACTS: dict[AnswerMode, str] = {
+    "short_form": (
         "After your explanation, end the response with exactly one final "
         "line, with\n"
         "nothing else on that line, giving the terse answer alone (a name, "
@@ -32,6 +38,15 @@ OUTPUT_CONTRACTS: dict[str, str] = {
         "date, or short phrase -- not a restated sentence):\n"
         "FINAL ANSWER: <terse answer>\n"
     ),
+    "long_form": (
+        "Write a thorough, well-structured, evidence-backed report that "
+        "directly addresses every part of the question and cites source URLs "
+        "inline. Do not append a terse FINAL ANSWER line.\n"
+    ),
+}
+
+OUTPUT_CONTRACTS: dict[str, str] = {
+    "synthesizer": SYNTHESIZER_OUTPUT_CONTRACTS["short_form"],
 }
 
 
@@ -52,11 +67,24 @@ def has_compiled_prompt(role: str) -> bool:
     return _path_for(role, compiled=True).exists()
 
 
-def load_prompt(role: str, *, prefer_compiled: bool = False) -> PromptTemplate:
+def load_prompt(
+    role: str,
+    *,
+    prefer_compiled: bool = False,
+    answer_mode: AnswerMode = "short_form",
+) -> PromptTemplate:
     """Load a role's prompt, optionally preferring a DSPy-compiled variant.
 
-    The role's ``OUTPUT_CONTRACTS`` entry, if any, is appended after the
-    instructions (separated by one blank line) for both sources."""
+    For ``role == "synthesizer"``, appends the output contract matching
+    ``answer_mode`` (``"short_form"`` -> ``FINAL ANSWER: <terse answer>``;
+    ``"long_form"`` -> thorough cited report with no terse line). Other roles
+    append any ``OUTPUT_CONTRACTS`` entry unchanged.
+    """
+    if role == "synthesizer" and answer_mode not in SYNTHESIZER_OUTPUT_CONTRACTS:
+        raise ValueError(
+            f"Unknown answer_mode={answer_mode!r}; expected one of "
+            f"{sorted(SYNTHESIZER_OUTPUT_CONTRACTS)}"
+        )
     if prefer_compiled and _path_for(role, compiled=True).exists():
         path = _path_for(role, compiled=True)
     else:
@@ -65,7 +93,11 @@ def load_prompt(role: str, *, prefer_compiled: bool = False) -> PromptTemplate:
         raise FileNotFoundError(f"No prompt template for role={role!r} at {path}")
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     template = PromptTemplate.model_validate(data)
-    contract = OUTPUT_CONTRACTS.get(role)
+    contract = (
+        SYNTHESIZER_OUTPUT_CONTRACTS[answer_mode]
+        if role == "synthesizer"
+        else OUTPUT_CONTRACTS.get(role)
+    )
     if contract is None:
         return template
     instructions = template.instructions.rstrip("\n") + "\n\n" + contract
