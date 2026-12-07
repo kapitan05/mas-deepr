@@ -44,17 +44,17 @@ def build_server(settings: Settings) -> FastMCP:
     """
     cache = WebCache(settings.cache_db)
 
-    _search = cached("search", cache)(
+    _search = cached("search", cache, key_params=("query", "max_results"))(
         rate_limited(
             "searxng", max_rate=settings.searxng_rate_per_min, time_period=60.0
         )(functools.partial(searxng.search, base_url=settings.searxng_base_url))
     )
-    _fetch = cached("fetch", cache)(
+    _fetch = cached("fetch", cache, key_params=("url", "max_chars"))(
         concurrency_limited(
             "crawl4ai", max_concurrent=settings.crawl4ai_max_concurrent
         )(crawl4ai_fetch.fetch)
     )
-    _s2 = cached("s2", cache)(
+    _s2 = cached("s2", cache, key_params=("query", "max_results"))(
         # Pacing lives inside the provider: every HTTP attempt (retries
         # included) takes a token from a burst-free bucket (capacity 1, one
         # token per 1/rate s). The previous (rate*10 per 10 s) bucket let ~9
@@ -71,15 +71,15 @@ def build_server(settings: Settings) -> FastMCP:
             openalex_api_key=settings.openalex_api_key or None,
         )
     )
-    _pubmed = cached("pubmed", cache)(
+    _pubmed = cached("pubmed", cache, key_params=("query", "max_results"))(
         rate_limited("pubmed", max_rate=settings.pubmed_rate_per_sec)(pubmed.search)
     )
-    _wikipedia = cached("wikipedia", cache)(
+    _wikipedia = cached("wikipedia", cache, key_params=("query", "max_results"))(
         rate_limited("wikipedia", max_rate=settings.wikipedia_rate_per_sec)(
             wikipedia.search
         )
     )
-    _tavily = cached("tavily", cache)(
+    _tavily = cached("tavily", cache, key_params=("query", "max_results"))(
         rate_limited("tavily", max_rate=settings.tavily_rate_per_min, time_period=60.0)(
             functools.partial(tavily.search, api_key=settings.tavily_api_key)
         )

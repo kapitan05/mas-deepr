@@ -135,28 +135,25 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
             tpm_limit=30_000,
         ),
         ModelSpec(
-            # Registry key kept stable (what you type on --models) even
-            # though the live model_id has moved twice now:
-            # 1. confirmed live 2026-09-11: "gemini-2.5-pro is no longer
-            #    available to new users" (404) -> tried gemini-3.1-pro-preview.
-            # 2. gemini-3.1-pro-preview (a "thinking" model) then failed
-            #    tool-calling with "Function call is missing a
-            #    thought_signature" -- a real, currently-open upstream bug
-            #    in Gemini 3.x's OpenAI-compatibility layer, not our code
-            #    (see docs/gemini-thought-signature-issue.md). Switched to
-            #    gemini-2.5-flash, a non-"thinking-by-default" tier, as a
-            #    quick mitigation -- not guaranteed to dodge the same bug,
-            #    confirm with the Stage A smoke-test checkpoint before
-            #    trusting it for a real run.
-            # Google's model lineup moves fast; if this 404s again, check
-            # https://ai.google.dev/gemini-api/docs/models for the current
-            # id and swap it in here, key unchanged. Price below is carried
-            # over from 2.5-pro, NOT re-verified for gemini-2.5-flash.
+            # Honest Gemini 2.5 Pro spec matching Pro pricing below. Note:
+            # Google deprecated direct access for some new users and 3.x
+            # preview models had OpenAI-compat tool-calling issues; use the
+            # separate ``gemini-2.5-flash`` spec below when running Flash.
             key="gemini-2.5-pro",
-            model_id="gemini-2.5-flash",
+            model_id="gemini-2.5-pro",
             family="frontier",
             input_price_per_mtok=1.25,
             output_price_per_mtok=10.00,
+            self_hosted=False,
+            api_base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+            api_key_env="GEMINI_API_KEY",
+        ),
+        ModelSpec(
+            key="gemini-2.5-flash",
+            model_id="gemini-2.5-flash",
+            family="frontier",
+            input_price_per_mtok=0.30,
+            output_price_per_mtok=2.50,
             self_hosted=False,
             api_base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
             api_key_env="GEMINI_API_KEY",

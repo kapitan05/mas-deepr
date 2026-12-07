@@ -56,6 +56,12 @@ class Settings(BaseSettings):
     # (see config/models.py's gpt-oss-20b-wandb entry and
     # docs/eval-architecture.md). Override via MAS_JUDGE_MODEL.
     judge_model: str = "gpt-oss-20b-wandb"
+    # Deterministic judge sampling (kept separate from policy llm_temperature /
+    # llm_seed so GRPO/SFT rollouts can stay diverse while judging stays
+    # deterministic). Set MAS_JUDGE_TEMPERATURE=null if using a model that
+    # rejects non-default temperature (e.g. gpt-5-mini).
+    judge_temperature: float | None = 0.0
+    judge_seed: int | None = None
 
     # LLM client resilience (llm/factory.py -- one place, applies to every
     # model: self-hosted, frontier, judge). Confirmed live 2026-09-20: a
