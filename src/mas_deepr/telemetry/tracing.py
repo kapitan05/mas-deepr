@@ -12,6 +12,10 @@ imported until ``init_tracing`` is called with ``WANDB_API_KEY`` set and a
 sample rate > 0. Weave samples root calls only, so trace volume is
 ``sample_rate`` x the run.
 
+Turning tracing on also enables agent-framework's span content
+(``enable_instrumentation(enable_sensitive_data=True)``), so its
+``chat``/``execute_tool`` spans show messages, not just token counts.
+
 Privacy: unlike ``wandb_sink`` (aggregates only), traces contain question
 text, prompts, tool results and outputs. Use only on public benchmark data.
 The JSONL ledger (``tracker.py``) stays the canonical record; any tracing
@@ -85,9 +89,23 @@ def init_tracing(project: str, *, sample_rate: float | None = None) -> bool:
     except Exception as exc:
         logger.warning("tracing init failed (%s); continuing without", exc)
         return False
+    _show_agent_content()
     _state = _State(weave, rate)
     logger.info("tracing on: project=%s sample=%.3f", project, rate)
     return True
+
+
+def _show_agent_content() -> None:
+    """agent-framework's own OTel spans (invoke_agent / chat / execute_tool,
+    shown in Weave's trace tree) carry only token counts unless "sensitive
+    data" is on; turn it on so prompts, replies and tool args/results are
+    visible. Tracing is already opt-in and public-data only (module doc)."""
+    try:
+        from agent_framework.observability import enable_instrumentation
+
+        enable_instrumentation(enable_sensitive_data=True)
+    except Exception as exc:
+        logger.warning("agent-framework span content stays hidden (%s)", exc)
 
 
 def stop_tracing() -> None:
