@@ -104,6 +104,11 @@ ignore_missing_imports = true
 module = ["boto3.*", "botocore.*"]
 ignore_missing_imports = true
 
+# obs extra (weave) -- telemetry/tracing.py imports it lazily.
+[[tool.mypy.overrides]]
+module = ["weave.*"]
+ignore_missing_imports = true
+
 # tests/test_rollout.py's `# type: ignore[...]` comments suppress real
 # type errors only when checked against art's *real* types (rl-art extra
 # installed) -- under the override above (CI's default, no rl-art extra),
