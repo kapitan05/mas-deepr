@@ -101,3 +101,14 @@ def test_clip_and_sample_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert tracing.sample_rate_from_env() == 1.0
     monkeypatch.setenv("MAS_TRACE_SAMPLE", "x")
     assert tracing.sample_rate_from_env() == 0.0
+
+
+def test_init_enables_agent_framework_content(fake_weave: _FakeWeave) -> None:
+    from agent_framework.observability import OBSERVABILITY_SETTINGS
+
+    old = OBSERVABILITY_SETTINGS.enable_sensitive_data
+    try:
+        tracing.init_tracing("proj", sample_rate=1.0)
+        assert OBSERVABILITY_SETTINGS.SENSITIVE_DATA_ENABLED
+    finally:
+        OBSERVABILITY_SETTINGS.enable_sensitive_data = old
