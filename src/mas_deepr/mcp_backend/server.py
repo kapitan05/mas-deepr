@@ -60,10 +60,15 @@ def build_server(settings: Settings) -> FastMCP:
         # token per 1/rate s). The previous (rate*10 per 10 s) bucket let ~9
         # calls out at once after any idle gap, while a keyed S2 account
         # allows 1 req/s -> burst 429s. See semantic_scholar._s2_get.
+        # S2 often 429s even when paced, so after a few attempts the call
+        # is served by OpenAlex (semantic_scholar.search_with_fallback).
         functools.partial(
-            semantic_scholar.search,
+            semantic_scholar.search_with_fallback,
             api_key=settings.semantic_scholar_api_key or None,
             rate_per_sec=settings.semantic_scholar_rate_per_sec,
+            attempts=settings.semantic_scholar_attempts,
+            fallback=settings.semantic_scholar_fallback,
+            openalex_api_key=settings.openalex_api_key or None,
         )
     )
     _pubmed = cached("pubmed", cache)(
@@ -134,7 +139,8 @@ def build_server(settings: Settings) -> FastMCP:
         query: Annotated[str, "Academic search query."],
         max_results: Annotated[int, "Max papers to return."] = 5,
     ) -> list[dict[str, str]]:
-        """Search academic papers via Semantic Scholar (free)."""
+        """Search academic papers (Semantic Scholar; OpenAlex if S2 is
+        rate-limited) and return titles, URLs and abstracts."""
         return await _s2(query, max_results=max_results)
 
     @mcp.tool

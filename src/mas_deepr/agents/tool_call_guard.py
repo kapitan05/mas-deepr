@@ -6,12 +6,19 @@ distinct failure modes, both confirmed against agent-framework-core 1.11:
 1. Budget exhausted. Once ``function_invocation_configuration
    ["max_function_calls"]`` is reached, MAF makes one last model call with
    ``tool_choice="none"`` -- but keeps the tools in the request, so the chat
-   template still shows them and the model writes a tool call as plain text
-   anyway (the original Qwen ``<tool_call>`` leak). MAF never executes it,
-   but the text becomes the "answer". Fix: on that turn this middleware
-   removes ``tools``/``tool_choice`` from the request entirely and appends
-   one instruction to answer now. No tool is offered, so none can be
-   requested, and MAF executes nothing on that turn regardless.
+   template still shows them and the model may write a tool call as plain
+   text anyway (the original Qwen ``<tool_call>`` leak). MAF never executes
+   it, but the text would become the "answer". Fix, prefix-preserving: the
+   request keeps its tools (same system prompt as every earlier turn) and
+   the "answer now" instruction is appended to the last tool result, so the
+   final prompt is the previous prompt + reply + results + nudge. That keeps
+   one GRPO training sequence per Browser run (removing tools re-renders the
+   system prompt and forks a new sequence that re-sends the whole context)
+   and lets SFT train on exactly what runs (no extra user turn, so
+   observation -> assistant alternation holds). Fallback: if the reply still
+   contains a tool call, the call is retried once the old way -- no tools,
+   nudge as a separate user message -- so a leaked call never becomes the
+   answer. ``ToolGuardStats.final_turn_leaks`` counts those retries.
 
 2. Unparsed tool calls. A model can emit perfectly valid tool calls as text
    that the serving endpoint's parser doesn't recognise -- confirmed live
@@ -74,7 +81,9 @@ _SEPARATORS = " \t\r\n;,"
 class ToolGuardStats:
     """Per-question counters, shared via ``current_tool_guard_stats``."""
 
-    final_turns_without_tools: int = 0
+    final_turns_without_tools: int = 0  # leak fallback: retried with no tools
+    final_turns: int = 0  # budget-exhausted final calls (tools kept)
+    final_turn_leaks: int = 0  # ... whose reply still had a tool call
     text_tool_calls_converted: int = 0
     replies_converted: int = 0
 
@@ -226,11 +235,96 @@ def _convert_reply(
     return _copy_message(message, new_contents), len(calls)
 
 
+def _result_text(content: Any) -> str | None:
+    """A function result's text as the OpenAI client would send it, or
+    ``None`` if it carries non-text items."""
+    items = getattr(content, "items", None)
+    if items:
+        if any(getattr(i, "type", None) != "text" for i in items):
+            return None
+        return "\n".join(str(getattr(i, "text", "") or "") for i in items)
+    result = getattr(content, "result", None)
+    return "" if result is None else result if isinstance(result, str) else None
+
+
+def nudge_last_tool_result(messages: Sequence[Any]) -> list[Any] | None:
+    """Copy of ``messages`` whose last tool result ends with the "answer now"
+    instruction, or ``None`` if the last message isn't a text tool result."""
+    if not messages or getattr(messages[-1], "role", None) != "tool":
+        return None
+    last = messages[-1]
+    contents = list(getattr(last, "contents", None) or [])
+    results = [i for i, c in enumerate(contents) if c.type == "function_result"]
+    if not results:
+        return None
+    index = results[-1]
+    text = _result_text(contents[index])
+    if text is None:
+        return None
+    contents[index] = Content.from_function_result(
+        call_id=contents[index].call_id,
+        result=f"{text}\n\n{NO_TOOLS_LEFT_INSTRUCTION}",
+    )
+    return [
+        *messages[:-1],
+        Message(role="tool", contents=contents, author_name=last.author_name),
+    ]
+
+
+def _has_tool_call(response: Any, tool_names: set[str]) -> bool:
+    messages = getattr(response, "messages", None) or []
+    if not messages:
+        return False
+    contents = list(getattr(messages[-1], "contents", None) or [])
+    if any(getattr(c, "type", None) == "function_call" for c in contents):
+        return True
+    text = "".join(
+        str(getattr(c, "text", "") or "")
+        for c in contents
+        if getattr(c, "type", None) == "text"
+    )
+    return "<tool_call>" in text or parse_text_tool_calls(text, tool_names) is not None
+
+
 class ToolCallGuardMiddleware(ChatMiddleware):
     """See module docstring. Attach to every role that has tools."""
 
     def __init__(self, *, single_tool_call_per_turn: bool = False) -> None:
         self.single_tool_call_per_turn = single_tool_call_per_turn
+
+    async def _final_turn(
+        self,
+        context: ChatContext,
+        call_next: Any,
+        options: Mapping[str, Any],
+        tools: Sequence[Any],
+        stats: ToolGuardStats | None,
+    ) -> None:
+        """Budget used up: keep tools, nudge inside the last tool result;
+        on a leaked tool call retry once with no tools (see module doc)."""
+        original = list(context.messages)
+        nudged = nudge_last_tool_result(original)
+        if stats is not None:
+            stats.final_turns += 1
+        if nudged is not None:
+            context.messages = nudged
+            await call_next()
+            tool_names = {n for n in (_tool_name(t) for t in tools) if n}
+            if not _has_tool_call(context.result, tool_names):
+                return
+            if stats is not None:
+                stats.final_turn_leaks += 1
+            logger.info("final turn leaked a tool call: retrying with no tools")
+        context.options = {
+            k: v for k, v in options.items() if k not in ("tools", "tool_choice")
+        }
+        context.messages = [
+            *original,
+            Message(role="user", contents=[NO_TOOLS_LEFT_INSTRUCTION]),
+        ]
+        if stats is not None:
+            stats.final_turns_without_tools += 1
+        await call_next()
 
     async def process(self, context: ChatContext, call_next: Any) -> None:
         options: Mapping[str, Any] = context.options or {}
@@ -238,19 +332,7 @@ class ToolCallGuardMiddleware(ChatMiddleware):
         stats = current_tool_guard_stats.get()
 
         if tools and options.get("tool_choice") == "none":
-            # 1. Budget used up: send no tools at all, plus an explicit nudge.
-            new_options = {
-                k: v for k, v in options.items() if k not in ("tools", "tool_choice")
-            }
-            context.options = new_options
-            context.messages = [
-                *context.messages,
-                Message(role="user", contents=[NO_TOOLS_LEFT_INSTRUCTION]),
-            ]
-            if stats is not None:
-                stats.final_turns_without_tools += 1
-            logger.info("tool budget used up: final call sent with no tools offered")
-            await call_next()
+            await self._final_turn(context, call_next, options, tools, stats)
             return
 
         await call_next()
