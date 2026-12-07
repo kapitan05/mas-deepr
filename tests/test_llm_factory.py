@@ -137,6 +137,7 @@ def test_frontier_specs_carry_pricing_for_the_cost_plot() -> None:
     for key in (
         "gpt-4.1",
         "gemini-2.5-pro",
+        "gemini-2.5-flash",
         "gemini-2.5-flash-lite",
         "deepseek-chat",
         "llama-3.1-8b-wandb",
@@ -147,3 +148,12 @@ def test_frontier_specs_carry_pricing_for_the_cost_plot() -> None:
         assert spec.input_price_per_mtok > 0
         assert spec.output_price_per_mtok > 0
         assert not spec.self_hosted
+
+
+def test_gemini_specs_match_their_model_ids_and_pricing() -> None:
+    pro = get_model("gemini-2.5-pro")
+    flash = get_model("gemini-2.5-flash")
+    assert pro.model_id == "gemini-2.5-pro"
+    assert flash.model_id == "gemini-2.5-flash"
+    assert flash.input_price_per_mtok < pro.input_price_per_mtok
+    assert flash.output_price_per_mtok < pro.output_price_per_mtok
