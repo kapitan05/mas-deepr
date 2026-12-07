@@ -8,17 +8,19 @@ distinct failure modes, both confirmed against agent-framework-core 1.11:
    ``tool_choice="none"`` -- but keeps the tools in the request, so the chat
    template still shows them and the model may write a tool call as plain
    text anyway (the original Qwen ``<tool_call>`` leak). MAF never executes
-   it, but the text would become the "answer". Fix, prefix-preserving: the
-   request keeps its tools (same system prompt as every earlier turn) and
-   the "answer now" instruction is appended to the last tool result, so the
-   final prompt is the previous prompt + reply + results + nudge. That keeps
-   one GRPO training sequence per Browser run (removing tools re-renders the
-   system prompt and forks a new sequence that re-sends the whole context)
-   and lets SFT train on exactly what runs (no extra user turn, so
-   observation -> assistant alternation holds). Fallback: if the reply still
-   contains a tool call, the call is retried once the old way -- no tools,
-   nudge as a separate user message -- so a leaked call never becomes the
-   answer. ``ToolGuardStats.final_turn_leaks`` counts those retries.
+   it, but the text would become the "answer".
+   Default (``final_turn_keeps_tools=False``): the request is sent with no
+   tools plus a separate "answer now" user message.
+   Prefix-preserving (``ModelSpec.final_turn_keeps_tools=True``, for the
+   trained student): the request keeps its tools (same system prompt as
+   every earlier turn) and the nudge is appended to the last tool result, so
+   the final prompt is the previous prompt + reply + results + nudge. That
+   keeps one GRPO training sequence per Browser run (removing tools
+   re-renders the system prompt and forks a new sequence that re-sends the
+   whole context) and matches SFT records (no extra user turn). If the reply
+   still contains a tool call, or the call errors, it is retried once the
+   default way, so a leaked call never becomes the answer;
+   ``ToolGuardStats.final_turn_leaks`` counts those retries.
 
 2. Unparsed tool calls. A model can emit perfectly valid tool calls as text
    that the serving endpoint's parser doesn't recognise -- confirmed live
@@ -289,8 +291,14 @@ def _has_tool_call(response: Any, tool_names: set[str]) -> bool:
 class ToolCallGuardMiddleware(ChatMiddleware):
     """See module docstring. Attach to every role that has tools."""
 
-    def __init__(self, *, single_tool_call_per_turn: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        single_tool_call_per_turn: bool = False,
+        final_turn_keeps_tools: bool = False,
+    ) -> None:
         self.single_tool_call_per_turn = single_tool_call_per_turn
+        self.final_turn_keeps_tools = final_turn_keeps_tools
 
     async def _final_turn(
         self,
@@ -303,14 +311,21 @@ class ToolCallGuardMiddleware(ChatMiddleware):
         """Budget used up: keep tools, nudge inside the last tool result;
         on a leaked tool call retry once with no tools (see module doc)."""
         original = list(context.messages)
-        nudged = nudge_last_tool_result(original)
+        nudged = (
+            nudge_last_tool_result(original) if self.final_turn_keeps_tools else None
+        )
         if stats is not None:
             stats.final_turns += 1
         if nudged is not None:
             context.messages = nudged
-            await call_next()
-            tool_names = {n for n in (_tool_name(t) for t in tools) if n}
-            if not _has_tool_call(context.result, tool_names):
+            try:
+                await call_next()
+                tool_names = {n for n in (_tool_name(t) for t in tools) if n}
+                leaked = _has_tool_call(context.result, tool_names)
+            except Exception as exc:  # e.g. endpoint parser error on a call
+                logger.warning("final turn with tools failed (%s)", exc)
+                leaked = True
+            if not leaked:
                 return
             if stats is not None:
                 stats.final_turn_leaks += 1

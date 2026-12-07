@@ -234,7 +234,8 @@ def build_pipeline(
     tool_role_kwargs: dict[str, Any] = {
         "middleware": [
             ToolCallGuardMiddleware(
-                single_tool_call_per_turn=spec.single_tool_call_per_turn
+                single_tool_call_per_turn=spec.single_tool_call_per_turn,
+                final_turn_keeps_tools=spec.final_turn_keeps_tools,
             ),
             *guard_kwargs.get("middleware", []),
         ]
