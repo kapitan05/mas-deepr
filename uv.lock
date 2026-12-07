@@ -2534,6 +2534,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+obs = [
+    { name = "weave" },
+]
 r2 = [
     { name = "boto3" },
 ]
@@ -2581,8 +2584,9 @@ requires-dist = [
     { name = "transformers", marker = "extra == 'rl-art'", specifier = ">=5.17.0" },
     { name = "trl", marker = "extra == 'rl-art'", specifier = ">=1.14.1" },
     { name = "wandb", specifier = ">=0.30.0" },
+    { name = "weave", marker = "extra == 'obs'", specifier = ">=0.54.0" },
 ]
-provides-extras = ["r2", "rl-art"]
+provides-extras = ["r2", "obs", "rl-art"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -5262,7 +5266,7 @@ wheels = [
 
 [[package]]
 name = "weave"
-version = "0.53.11"
+version = "0.54.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cachetools" },
@@ -5277,14 +5281,15 @@ dependencies = [
     { name = "packaging" },
     { name = "polyfile-weave" },
     { name = "pydantic" },
+    { name = "requests" },
     { name = "sentry-sdk" },
     { name = "sniffio" },
     { name = "tenacity" },
     { name = "tzdata", marker = "sys_platform == 'win32'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d7/77/68fa082fd6aed4de788e613a03988be05da98f9a01e511bf60c67f985514/weave-0.53.11.tar.gz", hash = "sha256:75c8441c952bbfa41f7ef9ab37fc7759c095ee387167a20e8b824759646367ab", size = 1368106, upload-time = "2026-09-25T18:47:37.762Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b8/ab/2b10c7121ef0316be3cac3d97daf469bb44f5819d2d4a35c5cd822a89248/weave-0.54.1.tar.gz", hash = "sha256:602d83a2519de807088626d6455eddee6fa1fc1970fcd6967ab5461322af4426", size = 720378, upload-time = "2026-11-05T22:54:42.82Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/5e/13/eb49f84310b6640848f6a1ce97f3ca1961a9af7bc92d64b8663eb8324052/weave-0.53.11-py3-none-any.whl", hash = "sha256:d87e361ba057dd25d700984fb4664bb4b795a17e6f2a51e0030755da0def1327", size = 1816882, upload-time = "2026-09-25T18:47:35.437Z" },
+    { url = "https://files.pythonhosted.org/packages/2c/09/ae78648a388aa2fa4a20be881073b4b825e85812689dd29030f47ee80d4f/weave-0.54.1-py3-none-any.whl", hash = "sha256:260d0b04e777a950e7172b2df7349919b4e6c10a3c07d4d2f5f9521e991080d2", size = 1059778, upload-time = "2026-11-05T22:54:40.643Z" },
 ]
 
 [[package]]

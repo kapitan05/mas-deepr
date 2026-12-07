@@ -31,6 +31,10 @@ dependencies = [
 r2 = [
     "boto3>=1.40.0",
 ]
+# W&B Weave tracing (telemetry/tracing.py); off unless init_tracing() is called.
+obs = [
+    "weave>=0.54.0",
+]
 rl-art = [
     "openpipe-art>=0.5.20",
     "peft>=0.21.1",

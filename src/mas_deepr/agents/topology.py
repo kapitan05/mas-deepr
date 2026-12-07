@@ -55,6 +55,13 @@ from mas_deepr.memory import MemoryStrategy, PassRecord, StatelessStrategy
 from mas_deepr.memory.base import BranchTrajectory, MainThreadState
 from mas_deepr.prompts import load_prompt
 from mas_deepr.telemetry import TelemetryTracker, Timer, usage_from_response
+from mas_deepr.telemetry.tracing import (
+    agent_display,
+    agent_inputs,
+    agent_output,
+    question_output,
+    traced,
+)
 from mas_deepr.tools import (
     MCPToolClient,
     make_code_exec_tool,
@@ -408,6 +415,13 @@ def choice_from_message(message: Any) -> OpenAIChoice | None:
     return None
 
 
+@traced(
+    "agent",
+    kind="agent",
+    display=agent_display,
+    inputs=agent_inputs,
+    output=agent_output,
+)
 async def _run_agent(
     pipeline: ResearchPipeline,
     agent: Agent,
@@ -635,6 +649,13 @@ def _finding_cap_chars(budget: ContextBudget, question: str, n_findings: int) ->
     return tokens_to_chars(max(0, min(budget.finding_max_tokens, per_finding)))
 
 
+@traced(
+    "question",
+    kind="agent",
+    root=True,
+    display=lambda inputs: f"question: {inputs.get('question_id', '?')}",
+    output=question_output,
+)
 async def run_pipeline(
     pipeline: ResearchPipeline,
     question: str,

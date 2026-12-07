@@ -48,6 +48,8 @@ from tenacity import (
     wait_exponential,
 )
 
+from mas_deepr.telemetry.tracing import tool_display, traced
+
 logger = logging.getLogger(__name__)
 
 _TRANSPORT_ERRORS = (ConnectionError, TimeoutError, MCPError, FastMCPError, OSError)
@@ -116,6 +118,7 @@ class MCPToolClient:
             result = await self._client.call_tool(tool_name, dict(params))
             return result.data
 
+    @traced("tool", kind="tool", display=tool_display)
     async def call(self, tool_name: str, **params: Any) -> Any:
         """Call an MCP tool; never raises -- returns an inline
         ``"[mcp_call_failed: ...]"`` string on any failure (transport
