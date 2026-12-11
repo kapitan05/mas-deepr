@@ -26,6 +26,7 @@ import json
 
 from mas_deepr.config import Settings
 from mas_deepr.data.hf import hf_file
+from mas_deepr.data.sampling import sample_items
 from mas_deepr.data.schema import Question, RubricCriterion
 
 _REPO_ID = "openai/healthbench"
@@ -63,13 +64,20 @@ def _row_to_question(d: dict) -> Question:
 
 
 def load_health_bench(
-    settings: Settings, *, limit: int | None = None
+    settings: Settings, *, limit: int | None = None, sample_seed: int | None = None
 ) -> list[Question]:
     path = hf_file(settings, repo_id=_REPO_ID, filename=_FILENAME)
     questions = []
     with path.open(encoding="utf-8") as f:
         for i, line in enumerate(f):
-            if limit is not None and i >= limit:
+            if sample_seed is None and limit is not None and i >= limit:
                 break
             questions.append(_row_to_question(json.loads(line)))
-    return questions
+    return sample_items(
+        questions,
+        limit=limit,
+        seed=sample_seed,
+        stratum=lambda q: (
+            str(q.metadata["example_tags"][0]) if q.metadata.get("example_tags") else ""
+        ),
+    )

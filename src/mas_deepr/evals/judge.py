@@ -282,9 +282,12 @@ class JudgeClient:
 
 
 def _weighted_rubric_score(
-    rubrics: list[RubricCriterion], verdicts: list[bool]
+    rubrics: list[RubricCriterion],
+    verdicts: list[bool],
+    *,
+    clamp_negative: bool = True,
 ) -> float:
-    """Weighted-compliance score in [0, 1], signed-weight aware.
+    """Weighted-compliance score in [0, 1] (or signed when ``clamp_negative=False``).
 
     Denominator is the sum of *positive-weight* criteria only, not all
     criteria -- matching OpenAI's own HealthBench reference implementation
@@ -299,16 +302,14 @@ def _weighted_rubric_score(
     ``sum(r.weight for r in rubrics)`` -- unchanged output for those
     sources.
 
-    Clamped at 0 (OpenAI's own pipeline clips at the aggregate-mean level
-    instead of per-example, but mas-deepr's ``EvalRecord.score`` is
-    consumed per-question by bootstrap_ci/accuracy-percentage plots/W&B
-    metrics that all assume each individual score is already in [0, 1]):
-    a response that triggers mostly undesirable criteria scores 0 (as bad
-    as it gets), not a confusing negative "accuracy."
+    By default clamps at 0 per example so ``EvalRecord.score`` stays in
+    [0, 1] for plots/GRPO; pass ``clamp_negative=False`` to retain signed
+    scores for aggregate-level HealthBench clipping.
     """
     total_weight = sum(r.weight for r in rubrics if r.weight > 0) or 1.0
     achieved_weight = sum(r.weight for r, v in zip(rubrics, verdicts, strict=True) if v)
-    return max(0.0, achieved_weight / total_weight)
+    raw = achieved_weight / total_weight
+    return max(0.0, raw) if clamp_negative else raw
 
 
 def _extract_json_value(

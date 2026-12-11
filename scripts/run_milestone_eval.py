@@ -46,9 +46,9 @@ from mas_deepr.data import (
 )
 from mas_deepr.evals import (
     JudgeClient,
-    bootstrap_ci,
     generate_benchmark,
     grade_benchmark,
+    summarize_eval_records,
     write_results,
 )
 from mas_deepr.logging_config import configure_logging
@@ -139,6 +139,9 @@ async def _run_one(
     memory: str,
     invocation_id: str,
     prefer_compiled_override: bool | None = None,
+    sample_seed: int | None = 0,
+    frames_judge_fallback: bool = False,
+    judge_model_override: str | None = None,
 ) -> pl.DataFrame:
     settings = get_settings()
     settings.ensure_dirs()
@@ -195,7 +198,12 @@ async def _run_one(
     # applies (e.g. capping HealthBench's 5,000 rows to a size comparable
     # to the other benchmarks); benchmarks with no override run uncapped.
     limit = smoke_limit if smoke_limit is not None else benchmark_limits.get(benchmark)
-    questions = _BENCHMARK_LOADERS[benchmark](settings, limit=limit)
+    loader = _BENCHMARK_LOADERS[benchmark]
+    questions = (
+        loader(settings, limit=limit, sample_seed=sample_seed)
+        if sample_seed is not None
+        else loader(settings, limit=limit)
+    )
     write_manifest(questions, out_dir / f"{benchmark}_manifest.json")
 
     # Data-driven, not a hardcoded benchmark-name list: any rubric-bearing
@@ -203,9 +211,11 @@ async def _run_one(
     # so a new rubric-graded benchmark added to _BENCHMARK_LOADERS needs no
     # matching entry here.
     judge = None
-    if any(q.rubrics is not None for q in questions):
+    if any(q.rubrics is not None for q in questions) or frames_judge_fallback:
         judge = JudgeClient(
-            spec=get_model(settings.judge_model), settings=settings, tracker=tracker
+            spec=get_model(judge_model_override or settings.judge_model),
+            settings=settings,
+            tracker=tracker,
         )
 
     def cost_lookup(qid: str) -> float:
@@ -240,33 +250,12 @@ async def _run_one(
         concurrency=settings.eval_concurrency,
         cost_lookup=cost_lookup,
         trajectory_logger=trajectory_logger,
+        frames_judge_fallback=frames_judge_fallback,
     )
     write_results(records, out_dir / f"{benchmark}_results.parquet")
 
-    # Exclude infra-error records from the accuracy CI -- an endpoint outage
-    # or judge parse crash isn't a wrong answer; n_errors below still makes a
-    # high-error run visible instead of silently dragging the mean down.
-    mean, lo, hi = bootstrap_ci([r.score for r in records if r.error is None])
-    return pl.DataFrame(
-        [
-            {
-                "milestone": milestone,
-                "model": model_key,
-                "benchmark": benchmark,
-                "n": len(records),
-                "score_mean": mean,
-                "score_ci_lo": lo,
-                "score_ci_hi": hi,
-                "n_errors": sum(1 for r in records if r.error),
-                "latency_s_mean": (
-                    sum(r.latency_s for r in records) / len(records) if records else 0.0
-                ),
-                "cost_usd_mean": (
-                    sum(r.cost_usd for r in records) / len(records) if records else 0.0
-                ),
-                "cost_usd_total": sum(r.cost_usd for r in records),
-            }
-        ]
+    return summarize_eval_records(
+        records, milestone=milestone, model_key=model_key, benchmark=benchmark
     )
 
 
@@ -406,7 +395,25 @@ async def main() -> None:
         "are skipped instead of re-run. Omit for a normal fresh invocation "
         "(default, unchanged behavior).",
     )
+    parser.add_argument(
+        "--sample-seed",
+        type=int,
+        default=0,
+        help="Seed for deterministic stratified subset sampling when "
+        "--benchmark-limit or --smoke-limit is set; pass -1 for legacy prefix order.",
+    )
+    parser.add_argument(
+        "--frames-judge",
+        action="store_true",
+        help="Run JudgeClient equivalence fallback on FRAMES strict-EM misses.",
+    )
+    parser.add_argument(
+        "--judge-model",
+        default=None,
+        help="Override Settings.judge_model (e.g. gemini-2.5-flash or gpt-4.1).",
+    )
     args = parser.parse_args()
+    sample_seed: int | None = None if args.sample_seed < 0 else args.sample_seed
 
     configure_logging(logging.getLevelName(args.log_level.upper()))
 
@@ -444,6 +451,9 @@ async def main() -> None:
                     benchmark_limits=benchmark_limits,
                     memory=args.memory,
                     invocation_id=invocation_id,
+                    sample_seed=sample_seed,
+                    frames_judge_fallback=args.frames_judge,
+                    judge_model_override=args.judge_model,
                 )
             )
 
