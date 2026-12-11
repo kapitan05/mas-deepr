@@ -7,6 +7,7 @@ what makes the whole memory module a safe, additive abstraction over the
 pre-Phase-3 pipeline.
 """
 
+import asyncio
 from pathlib import Path
 from typing import Any, cast
 
@@ -41,6 +42,26 @@ class _FakeAgent:
     async def run(self, prompt: str, **kwargs: Any) -> _FakeResponse:
         self.calls.append(prompt)
         return _FakeResponse(next(self._responses))
+
+
+class _SlowKeyedAgent:
+    """Answers by prompt; the first sub-question is the slowest, so parallel
+    runs finish out of order. Tracks how many calls overlap."""
+
+    def __init__(self, answers: dict[str, tuple[float, str]]) -> None:
+        self._answers = answers
+        self.calls: list[str] = []
+        self.active = 0
+        self.max_active = 0
+
+    async def run(self, prompt: str, **kwargs: Any) -> _FakeResponse:
+        self.calls.append(prompt)
+        self.active += 1
+        self.max_active = max(self.max_active, self.active)
+        delay, text = self._answers[prompt]
+        await asyncio.sleep(delay)
+        self.active -= 1
+        return _FakeResponse(text)
 
 
 def _pipeline(
@@ -175,3 +196,110 @@ def test_get_memory_strategy_builds_registered_strategies() -> None:
     assert get_memory_strategy("stateless").name == "stateless"
     assert get_memory_strategy("folding").name == "folding"
     assert get_memory_strategy("retrac").name == "retrac"
+
+
+def _keyed_pipeline(tmp_path: Path) -> tuple[ResearchPipeline, _SlowKeyedAgent]:
+    browser = _SlowKeyedAgent(
+        {
+            "What is X?": (0.05, "Finding for X"),
+            "What is Y?": (0.01, "Finding for Y"),
+            "What is Z?": (0.0, "Finding for Z"),
+        }
+    )
+    pipeline = _pipeline(
+        tmp_path,
+        manager=["1. What is X?\n2. What is Y?\n3. What is Z?"],
+        browser=[],
+        synthesizer=["Final"],
+    )
+    pipeline.browser = cast(Agent, browser)
+    return pipeline, browser
+
+
+@pytest.mark.asyncio
+async def test_parallel_browsers_overlap_and_keep_sub_question_order(
+    tmp_path: Path,
+) -> None:
+    pipeline, browser = _keyed_pipeline(tmp_path)
+    result = await run_pipeline(pipeline, "q", question_id="q1", parallel_browsers=True)
+
+    assert browser.max_active == 3
+    assert result.findings == ["Finding for X", "Finding for Y", "Finding for Z"]
+    assert result.raw_findings == result.findings
+    synth = cast(_FakeAgent, pipeline.synthesizer).calls[0]
+    assert synth.index("Finding for X") < synth.index("Finding for Z")
+
+
+@pytest.mark.asyncio
+async def test_parallel_flag_is_ignored_for_folding(tmp_path: Path) -> None:
+    pipeline, _ = _keyed_pipeline(tmp_path)
+    browser = _SlowKeyedAgent({})
+    answers = {"What is X?": (0.0, "Finding for X")}
+    browser._answers = answers
+    pipeline.browser = cast(Agent, browser)
+
+    class _Folding(ContextFoldingStrategy):
+        async def prepare_branch(self, *, sub_question: str, main_thread: Any) -> str:
+            prefix = await super().prepare_branch(
+                sub_question=sub_question, main_thread=main_thread
+            )
+            answers[f"{prefix}\n\n{sub_question}" if prefix else sub_question] = (
+                0.0,
+                f"Finding for {sub_question[-2]}",
+            )
+            return prefix
+
+    result = await run_pipeline(
+        pipeline, "q", question_id="q1", memory=_Folding(), parallel_browsers=True
+    )
+
+    assert browser.max_active == 1
+    assert "Finding for X" in browser.calls[1]
+    assert len(result.findings) == 3
+
+
+@pytest.mark.asyncio
+async def test_retrac_stops_when_answer_repeats(tmp_path: Path) -> None:
+    state = (
+        '{"answer": "a", "evidence": [], "analysis": "", '
+        '"uncertainties": [], "failed_attempts": []}'
+    )
+    pipeline = _pipeline(
+        tmp_path,
+        manager=["1. S1?", "1. S2?", "1. S3?", "1. S4?"],
+        browser=["F1", "F2", "F3", "F4"],
+        synthesizer=["Paris", " paris ", "Lyon", "Lyon"],
+        compressor=[state] * 4,
+    )
+    result = await run_pipeline(
+        pipeline,
+        "q",
+        question_id="q1",
+        memory=TrajectoryCompressionStrategy(max_passes=4),
+    )
+
+    assert len(result.pass_records) == 2
+    assert result.final_answer == " paris "
+
+
+@pytest.mark.asyncio
+async def test_retrac_runs_all_passes_when_stop_disabled(tmp_path: Path) -> None:
+    state = (
+        '{"answer": "a", "evidence": [], "analysis": "", '
+        '"uncertainties": [], "failed_attempts": []}'
+    )
+    pipeline = _pipeline(
+        tmp_path,
+        manager=["1. S1?", "1. S2?", "1. S3?"],
+        browser=["F1", "F2", "F3"],
+        synthesizer=["Paris", "Paris", "Paris"],
+        compressor=[state] * 3,
+    )
+    result = await run_pipeline(
+        pipeline,
+        "q",
+        question_id="q1",
+        memory=TrajectoryCompressionStrategy(max_passes=3, stop_when_stable=False),
+    )
+
+    assert len(result.pass_records) == 3
