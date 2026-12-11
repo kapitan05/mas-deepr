@@ -14,6 +14,7 @@ pre-Phase-3 single-pass behavior exactly -- see ``tests/test_memory.py``
 for the regression contract.
 """
 
+import asyncio
 import contextlib
 import logging
 from collections.abc import Callable
@@ -689,8 +690,14 @@ async def run_pipeline(
     memory: MemoryStrategy | None = None,
     capture_logprobs: bool = False,
     answer_mode: AnswerMode = "short_form",
+    parallel_browsers: bool = False,
 ) -> PipelineResult:
     """Run one question end-to-end through Manager -> Browser* -> Synthesizer.
+
+    ``parallel_browsers=True`` runs the Browsers of one pass concurrently,
+    only for the stateless strategy (folding needs them in order). Off by
+    default: GRPO's token collector records turns in call order, and
+    interleaved Browsers would mix their rows.
 
     ``memory=None`` runs exactly one pass with no extra injected context --
     byte-identical to the pre-Phase-3 pipeline. Passing a ``MemoryStrategy``
@@ -812,15 +819,15 @@ async def run_pipeline(
                     else None
                 )
 
-                for sub_q in sub_questions:
-                    branch_prefix = await strategy.prepare_branch(
-                        sub_question=sub_q, main_thread=main_thread
-                    )
-                    branch_prefix = _cap_prefix(branch_prefix, budget, stats)
+                async def _browse(
+                    sub_q: str,
+                    branch_prefix: str,
+                    sink: PipelineResult,
+                    pass_idx: int,
+                ) -> tuple[AgentTurn, str]:
                     browser_prompt = (
                         f"{branch_prefix}\n\n{sub_q}" if branch_prefix else sub_q
                     )
-
                     browser_turn = await _run_agent(
                         pipeline,
                         pipeline.browser,
@@ -829,22 +836,31 @@ async def run_pipeline(
                         question_id=question_id,
                         max_function_calls=max_tool_calls_per_query,
                         memory_strategy=strategy.name,
-                        pass_index=pass_index,
+                        pass_index=pass_idx,
                         capture_logprobs=capture_logprobs,
                     )
-                    result.role_turns.append(("browser", browser_turn))
+                    sink.role_turns.append(("browser", browser_turn))
                     raw_finding = browser_turn.text
                     if has_leaked_tool_call(raw_finding):
                         raw_finding = await _recover_leaked_finding(
                             pipeline,
                             sub_question=sub_q,
                             leaked_turn=browser_turn,
-                            result=result,
+                            result=sink,
                             question_id=question_id,
                             memory_strategy=strategy.name,
-                            pass_index=pass_index,
+                            pass_index=pass_idx,
                             capture_logprobs=capture_logprobs,
                         )
+                    return browser_turn, raw_finding
+
+                async def _collect(
+                    sub_q: str,
+                    browser_turn: AgentTurn,
+                    raw_finding: str,
+                    cap: int | None,
+                    out: list[str],
+                ) -> None:
                     main_thread.branches.append(
                         BranchTrajectory(
                             sub_question=sub_q,
@@ -857,11 +873,8 @@ async def run_pipeline(
                     # B1b: what folding siblings and the Synthesizer see is
                     # capped; raw_findings/BranchTrajectory keep the full text.
                     finding = raw_finding
-                    if (
-                        finding_cap_chars is not None
-                        and len(finding) > finding_cap_chars
-                    ):
-                        finding = truncate_middle(finding, finding_cap_chars)
+                    if cap is not None and len(finding) > cap:
+                        finding = truncate_middle(finding, cap)
                         if stats is not None:
                             stats.findings_capped += 1
 
@@ -870,7 +883,49 @@ async def run_pipeline(
                         raw_finding=finding,
                         main_thread=main_thread,
                     )
-                    pass_findings.append(folded)
+                    out.append(folded)
+
+                async def _prefix(sub_q: str) -> str:
+                    branch_prefix = await strategy.prepare_branch(
+                        sub_question=sub_q, main_thread=main_thread
+                    )
+                    return _cap_prefix(branch_prefix, budget, stats)
+
+                if parallel_browsers and strategy.name == "stateless":
+                    # Stateless Browsers never see each other's findings, so
+                    # they can run at once. Each writes its turns into its
+                    # own sink, merged in sub-question order, so role_turns
+                    # and findings stay deterministic.
+                    prefixes = [await _prefix(sq) for sq in sub_questions]
+                    sinks = [
+                        PipelineResult(question_id=question_id, question=question)
+                        for _ in sub_questions
+                    ]
+                    outs = await asyncio.gather(
+                        *(
+                            _browse(sq, pre, sink, pass_index)
+                            for sq, pre, sink in zip(
+                                sub_questions, prefixes, sinks, strict=True
+                            )
+                        )
+                    )
+                    for sq, sink, (turn, raw) in zip(
+                        sub_questions, sinks, outs, strict=True
+                    ):
+                        result.role_turns.extend(sink.role_turns)
+                        result.leaked_tool_calls += sink.leaked_tool_calls
+                        result.leaks_recovered += sink.leaks_recovered
+                        await _collect(sq, turn, raw, finding_cap_chars, pass_findings)
+                else:
+                    # Sequential: folding strategies feed earlier findings
+                    # into later Browsers (prepare_branch after fold_branch).
+                    for sub_q in sub_questions:
+                        turn, raw = await _browse(
+                            sub_q, await _prefix(sub_q), result, pass_index
+                        )
+                        await _collect(
+                            sub_q, turn, raw, finding_cap_chars, pass_findings
+                        )
 
                 synth_prompt = f"Original question: {question}\n\n" + "\n\n".join(
                     f"Sub-question: {sq}\nFindings: {f}"
@@ -921,6 +976,15 @@ async def run_pipeline(
                 result.sub_questions = sub_questions
                 result.findings = pass_findings
                 result.final_answer = final_answer
+
+                converged = getattr(strategy, "converged", None)
+                if converged is not None and converged(prior_passes):
+                    logger.debug(
+                        "memory strategy converged question_id=%s pass=%d",
+                        question_id,
+                        pass_index,
+                    )
+                    break
 
             result.pass_records = prior_passes
             return result

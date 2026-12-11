@@ -3,6 +3,13 @@ a GRPO/ART rollout scaffold (documented, needs live GPU serving infra).
 
 See docs/plan/plan-v2.md's Phase 4 for the full design and milestone table.
 
+Status (2026-12): the thesis training path is NOT here. It lives in
+mas-deepr-eden: LLaMA-Factory SFT -> TRL AsyncGRPO over ``run_pipeline``.
+Of this package, only ``trainable_client`` is used, by ``run_pipeline``'s
+logprob capture. ``cold_start`` (T3S), ``dpo``, ``rollout`` (ART pilot, 14B LoRA)
+and ``s2l_po`` (not wired into any trainer) are legacy/experimental: kept
+for the pilot results, not maintained for new runs.
+
 Lazy re-exports (PEP 562 module ``__getattr__``), not eager imports at
 package-init time. Every name below pulls in torch/transformers/trl/peft
 (the optional ``rl-art`` extra -- see ``pyproject.toml``), but

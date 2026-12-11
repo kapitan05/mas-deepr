@@ -10,6 +10,7 @@ wherever the MCP server process runs -- a deploy-time step, not something
 ``uv sync`` provides on its own (see docs/running-phase-1.md).
 """
 
+import asyncio
 import logging
 
 from crawl4ai import AsyncWebCrawler, BrowserConfig, CacheMode, CrawlerRunConfig
@@ -19,6 +20,45 @@ from crawl4ai.markdown_generation_strategy import DefaultMarkdownGenerator
 logger = logging.getLogger(__name__)
 
 _BROWSER_CONFIG = BrowserConfig(headless=True, verbose=False)
+
+# One Chromium per MCP server process, started on first fetch and shared by
+# every later call (``arun`` opens its own page, so concurrent calls are
+# fine; ``concurrency_limited`` in server.py caps them). Starting a browser
+# per call cost seconds and a process each time.
+_crawler: AsyncWebCrawler | None = None
+_crawler_lock = asyncio.Lock()
+
+
+async def _get_crawler() -> AsyncWebCrawler:
+    global _crawler
+    async with _crawler_lock:
+        if _crawler is None:
+            crawler = AsyncWebCrawler(config=_BROWSER_CONFIG)
+            await crawler.__aenter__()
+            _crawler = crawler
+        return _crawler
+
+
+async def close_crawler() -> None:
+    """Close the shared browser; the next fetch starts a new one."""
+    global _crawler
+    async with _crawler_lock:
+        crawler, _crawler = _crawler, None
+    if crawler is not None:
+        try:
+            await crawler.__aexit__(None, None, None)
+        except Exception as e:  # a dead browser may fail to close
+            logger.warning("crawl4ai close failed: %s: %s", type(e).__name__, e)
+
+
+def _page_text(markdown: object) -> str:
+    """Pruned text (``fit_markdown``) when the filter produced some, else the
+    raw markdown. ``str(result.markdown)`` is the raw, unpruned page."""
+    fit = getattr(markdown, "fit_markdown", None)
+    if isinstance(fit, str) and fit.strip():
+        return fit
+    raw = getattr(markdown, "raw_markdown", None)
+    return raw if isinstance(raw, str) else str(markdown or "")
 
 
 async def fetch(url: str, *, timeout_s: float, max_chars: int) -> str:
@@ -39,12 +79,14 @@ async def fetch(url: str, *, timeout_s: float, max_chars: int) -> str:
         ),
     )
     try:
-        async with AsyncWebCrawler(config=_BROWSER_CONFIG) as crawler:
-            result = await crawler.arun(url=url, config=run_config)
+        crawler = await _get_crawler()
+        result = await crawler.arun(url=url, config=run_config)
     except Exception as e:
         logger.warning(
             "crawl4ai_fetch failed url=%s error=%s: %s", url, type(e).__name__, e
         )
+        # the browser may be dead: start a fresh one on the next call
+        await close_crawler()
         return f"[fetch_failed: {type(e).__name__}: {e}]"[:max_chars]
 
     if not result.success:
@@ -53,6 +95,6 @@ async def fetch(url: str, *, timeout_s: float, max_chars: int) -> str:
         )
         return f"[fetch_failed: {result.error_message}]"[:max_chars]
 
-    text = str(result.markdown)[:max_chars]
+    text = _page_text(result.markdown)[:max_chars]
     logger.info("crawl4ai_fetch ok url=%s chars=%d", url, len(text))
     return text
