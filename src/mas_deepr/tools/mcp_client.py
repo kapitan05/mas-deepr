@@ -38,12 +38,12 @@ from collections.abc import Mapping
 from typing import Any
 
 from fastmcp import Client
-from fastmcp.exceptions import FastMCPError
+from fastmcp.exceptions import FastMCPError, ToolError
 from mcp.shared.exceptions import MCPError
 from tenacity import (
     before_sleep_log,
     retry,
-    retry_if_exception_type,
+    retry_if_exception,
     stop_after_attempt,
     wait_exponential,
 )
@@ -51,6 +51,16 @@ from tenacity import (
 logger = logging.getLogger(__name__)
 
 _TRANSPORT_ERRORS = (ConnectionError, TimeoutError, MCPError, FastMCPError, OSError)
+
+
+def _is_retryable(exc: BaseException) -> bool:
+    """Transport errors, except FastMCP's upstream-429 ToolError (#19):
+    the server backs off on 429 itself, and retrying here at ~1 s only
+    added load to an already rate-limited provider."""
+    if isinstance(exc, ToolError) and "Rate limited" in str(exc):
+        return False
+    return isinstance(exc, _TRANSPORT_ERRORS)
+
 
 # One tool -> its own concurrency pool. Deliberately per-provider, not one
 # shared semaphore, so SearXNG's conservative cap can't starve (or be
@@ -104,7 +114,7 @@ class MCPToolClient:
         return self._url
 
     @retry(
-        retry=retry_if_exception_type(_TRANSPORT_ERRORS),
+        retry=retry_if_exception(_is_retryable),
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=1, min=1, max=10),
         reraise=True,

@@ -102,6 +102,21 @@ class ResearchPipeline:
     # directly) skips the finding/prefix caps in run_pipeline entirely --
     # byte-identical to the pre-B1 pipeline.
     context_budget: ContextBudget | None = None
+    # What each role's model is actually given, kept so the stored GRPO
+    # trajectory can record it (#8): the role's system prompt, and the
+    # OpenAI-shaped tool schemas it is offered (None = no tools). Keyed by
+    # the ``role=`` _run_agent is called with. Empty (unit tests building
+    # ResearchPipeline directly) records "" / None.
+    role_instructions: dict[str, str] = field(default_factory=dict)
+    role_tool_schemas: dict[str, list[dict[str, Any]] | None] = field(
+        default_factory=dict
+    )
+    # Item 8: per-role output cap (max_tokens) sent on every call of that
+    # role, and the sampling options of the active profile (temperature /
+    # top_p / extra_body top_k for "eval"; {} for "train"). Empty = send
+    # nothing, the pre-item-8 behavior (unit tests, hosted specs).
+    role_max_tokens: dict[str, int] = field(default_factory=dict)
+    sampling_options: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -214,11 +229,21 @@ def build_pipeline(
         ]
     }
 
+    # Loaded once and kept on the pipeline (role_instructions) so the stored
+    # trajectory can show each call's real system prompt (#8b).
+    role_instructions = {
+        "manager": load_prompt("manager", prefer_compiled=prefer_compiled).instructions,
+        "browser": load_prompt("browser", prefer_compiled=prefer_compiled).instructions,
+        "synthesizer": load_prompt(
+            "synthesizer", prefer_compiled=prefer_compiled
+        ).instructions,
+        "compressor": load_prompt("compressor", prefer_compiled=False).instructions,
+    }
+    role_instructions["browser_recovery"] = role_instructions["browser"]
+
     manager = Agent(
         client,
-        instructions=load_prompt(
-            "manager", prefer_compiled=prefer_compiled
-        ).instructions,
+        instructions=role_instructions["manager"],
         name="manager",
         **guard_kwargs,
     )
@@ -288,25 +313,22 @@ def build_pipeline(
     ]
     browser = Agent(
         browser_client,
-        instructions=load_prompt(
-            "browser", prefer_compiled=prefer_compiled
-        ).instructions,
+        instructions=role_instructions["browser"],
         name="browser",
         tools=browser_tools,
         **tool_role_kwargs,
     )
+    synth_tools = [make_code_exec_tool()] if spec.supports_code_exec else []
     synthesizer = Agent(
         client,
-        instructions=load_prompt(
-            "synthesizer", prefer_compiled=prefer_compiled
-        ).instructions,
+        instructions=role_instructions["synthesizer"],
         name="synthesizer",
         # Dropped, not just discouraged via prompt, for models that can't
         # reliably use it (ModelSpec.supports_code_exec) -- confirmed live
         # that offering it anyway produces malformed tool-call-shaped text
         # as the "final answer" instead of either a real tool call or a
         # real (if unverified) answer.
-        tools=[make_code_exec_tool()] if spec.supports_code_exec else [],
+        tools=synth_tools,
         **tool_role_kwargs,
     )
     # Only used by memory strategies that need a compression call (e.g.
@@ -314,7 +336,7 @@ def build_pipeline(
     # until ``.run()`` is actually called.
     compressor = Agent(
         client,
-        instructions=load_prompt("compressor", prefer_compiled=False).instructions,
+        instructions=role_instructions["compressor"],
         name="compressor",
         **guard_kwargs,
     )
@@ -325,9 +347,7 @@ def build_pipeline(
     # keeps the tools visible and is exactly where the leak comes from.
     browser_recovery = Agent(
         client,
-        instructions=load_prompt(
-            "browser", prefer_compiled=prefer_compiled
-        ).instructions,
+        instructions=role_instructions["browser_recovery"],
         name="browser_recovery",
         **guard_kwargs,
     )
@@ -342,7 +362,58 @@ def build_pipeline(
         mcp_client=mcp_client,
         browser_recovery=browser_recovery,
         context_budget=context_budget,
+        role_instructions=role_instructions,
+        role_max_tokens=_role_max_tokens(spec, settings),
+        sampling_options=_sampling_options(spec, settings),
+        role_tool_schemas={
+            "manager": None,
+            "browser": _tool_schemas(browser_tools),
+            "synthesizer": _tool_schemas(synth_tools),
+            "compressor": None,
+            "browser_recovery": None,
+        },
     )
+
+
+def _role_max_tokens(spec: ModelSpec, settings: Settings) -> dict[str, int]:
+    """Per-role output caps (item 8a) -- vLLM endpoints only (self-hosted
+    or ART checkpoints, ``ModelSpec.serves_vllm``): hosted
+    reasoning models spend max_completion_tokens on hidden reasoning, so a
+    512-token cap there would truncate the answer itself."""
+    if not spec.serves_vllm:
+        return {}
+    return {
+        "manager": settings.max_tokens_manager,
+        "browser": settings.max_tokens_browser,
+        "browser_recovery": settings.max_tokens_browser,
+        "synthesizer": settings.max_tokens_synthesizer,
+        "compressor": settings.max_tokens_compressor,
+    }
+
+
+def _sampling_options(spec: ModelSpec, settings: Settings) -> dict[str, Any]:
+    """Request options of the sampling profile (item 8b).
+
+    "train" sends nothing: vLLM's temperature 1.0, no top-p/top-k, so GRPO's
+    sampled logprobs match the policy being trained. "eval" sends Qwen's
+    recommended settings -- vLLM endpoints only: top_k is a vLLM extension
+    (extra_body) hosted APIs may reject, and Qwen's values are not another
+    vendor's model's recommended settings."""
+    if settings.sampling_profile != "eval" or not spec.serves_vllm:
+        return {}
+    return {
+        "temperature": settings.eval_temperature,
+        "top_p": settings.eval_top_p,
+        "extra_body": {"top_k": settings.eval_top_k},
+    }
+
+
+def _tool_schemas(tools: list[FunctionTool]) -> list[dict[str, Any]] | None:
+    """OpenAI ``tools=[...]`` entries for ``tools`` -- the same
+    ``FunctionTool.to_json_schema_spec()`` MAF's OpenAI chat client sends
+    (agent_framework_openai ``_prepare_tools_for_openai``). None when the
+    role has no tools, matching a request that sent none."""
+    return [t.to_json_schema_spec() for t in tools] or None
 
 
 @dataclass
@@ -350,9 +421,9 @@ class AgentTurn:
     """One ``agent.run()`` call's outcome: final text plus its full trajectory.
 
     ``messages`` are MAF ``Message`` objects, in the shape ``agent.run()``
-    returns them (unverified against a live server whether this includes the
-    input prompt or only newly-generated turns -- see
-    ``rl/rollout.py::build_trajectory_from_result``, the one place that cares).
+    returns them -- only the newly generated turns (assistant + tool), never
+    the input; ``role``/``instructions``/``prompt``/``tool_schemas`` record
+    that input for ``rl/rollout.py::build_trajectory_from_result``.
     When the call was made with ``capture_logprobs=True``, an assistant
     message that produced text content carries the real OpenAI ``Choice``
     (with populated ``.logprobs``) as that content's ``raw_representation``
@@ -371,6 +442,15 @@ class AgentTurn:
 
     text: str
     messages: list[object] = field(default_factory=list)
+    # The call's INPUT (#8b) -- ``messages`` above is only what agent.run()
+    # returned, never the system prompt or prompt it was given. Defaults
+    # keep hand-built turns (tests) valid.
+    role: str = ""
+    instructions: str = ""
+    prompt: str = ""
+    tool_schemas: list[dict[str, Any]] | None = None
+    # The reply stopped at its max_tokens cap (finish_reason == "length").
+    truncated: bool = False
 
 
 def choice_from_message(message: Any) -> OpenAIChoice | None:
@@ -427,43 +507,45 @@ async def _run_agent(
     # since it needs the exact tokens actually generated (not a
     # re-tokenization of the returned text, which can silently drift from
     # what was really sampled) to compute the training loss correctly.
-    run_options: ChatOptions | None = (
-        cast(
-            ChatOptions,
-            {"logprobs": True, "extra_body": {"return_token_ids": True}},
-        )
-        if capture_logprobs
-        else None
-    )
+    run_options = _run_options(pipeline, role=role, capture_logprobs=capture_logprobs)
     # Proactive TPM pacing -- reserves estimated token budget before the
     # call goes out, so most 429s never happen (vs. llm_max_retries, which
     # only reacts after one already did). A no-op when the spec has no
     # known tpm_limit. See llm/rate_limit.py.
     await pipeline.tpm_limiter.acquire(estimate_tokens(prompt))
+    failure: Exception | None = None
     with Timer() as t:
         try:
             resp = await agent.run(prompt, options=run_options)
         except Exception as e:
-            logger.warning(
-                "agent call failed role=%s question_id=%s error=%s: %s",
-                role,
-                question_id,
-                type(e).__name__,
-                e,
-            )
-            pipeline.tracker.record(
-                role=role,
-                spec=pipeline.spec,
-                input_tokens=0,
-                output_tokens=0,
-                latency_s=t.elapsed_s,
-                question_id=question_id,
-                error=f"{type(e).__name__}: {e}",
-                memory_strategy=memory_strategy,
-                pass_index=pass_index,
-            )
-            raise
+            failure = e
+    if failure is not None:
+        logger.warning(
+            "agent call failed role=%s question_id=%s latency_s=%.1f error=%s: %s",
+            role,
+            question_id,
+            t.elapsed_s,
+            type(failure).__name__,
+            failure,
+        )
+        # Recorded after the Timer block: inside it elapsed_s was still 0,
+        # so timeouts were invisible in telemetry (item 8e).
+        pipeline.tracker.record(
+            role=role,
+            spec=pipeline.spec,
+            input_tokens=0,
+            output_tokens=0,
+            latency_s=t.elapsed_s,
+            question_id=question_id,
+            error=f"{type(failure).__name__}: {failure}",
+            memory_strategy=memory_strategy,
+            pass_index=pass_index,
+        )
+        raise failure
     input_tokens, output_tokens = usage_from_response(resp)
+    # Cut at its max_tokens cap: kept (GRPO trains it with the rollout's,
+    # usually low, reward) and counted, so too-tight caps are visible.
+    truncated = _finish_reason(resp) == "length"
     pipeline.tracker.record(
         role=role,
         spec=pipeline.spec,
@@ -473,6 +555,7 @@ async def _run_agent(
         question_id=question_id,
         memory_strategy=memory_strategy,
         pass_index=pass_index,
+        truncated=truncated,
     )
     logger.debug(
         "agent call ok role=%s question_id=%s latency_s=%.2f tokens_in=%d "
@@ -484,7 +567,46 @@ async def _run_agent(
         output_tokens,
     )
     messages = list(getattr(resp, "messages", None) or [])
-    return AgentTurn(text=resp.text or "", messages=messages)
+    return AgentTurn(
+        text=resp.text or "",
+        messages=messages,
+        role=role,
+        instructions=pipeline.role_instructions.get(role, ""),
+        prompt=prompt,
+        tool_schemas=pipeline.role_tool_schemas.get(role),
+        truncated=truncated,
+    )
+
+
+def _run_options(
+    pipeline: ResearchPipeline, *, role: str, capture_logprobs: bool
+) -> ChatOptions | None:
+    """Per-call options: the role's max_tokens cap and the sampling
+    profile (item 8), merged with the GRPO-only logprobs/token-id request.
+    ``extra_body`` is merged, not overwritten (top_k + return_token_ids).
+    None when there is nothing to send."""
+    options: dict[str, Any] = {
+        k: v for k, v in pipeline.sampling_options.items() if k != "extra_body"
+    }
+    extra_body: dict[str, Any] = dict(pipeline.sampling_options.get("extra_body", {}))
+    max_tokens = pipeline.role_max_tokens.get(role)
+    if max_tokens is not None:
+        options["max_tokens"] = max_tokens
+    if capture_logprobs:
+        options["logprobs"] = True
+        extra_body["return_token_ids"] = True
+    if extra_body:
+        options["extra_body"] = extra_body
+    return cast(ChatOptions, options) if options else None
+
+
+def _finish_reason(resp: object) -> str | None:
+    """``resp.finish_reason`` as a plain string (MAF may hand back a
+    ``FinishReason`` wrapper with ``.value``)."""
+    reason = getattr(resp, "finish_reason", None)
+    if reason is None:
+        return None
+    return str(getattr(reason, "value", reason))
 
 
 # Caps on how much gathered tool output the recovery retry re-sends: each

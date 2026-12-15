@@ -53,6 +53,27 @@ async def fetch(url: str, *, timeout_s: float, max_chars: int) -> str:
         )
         return f"[fetch_failed: {result.error_message}]"[:max_chars]
 
-    text = str(result.markdown)[:max_chars]
+    text = _markdown_text(result.markdown)
+    if not text:
+        logger.warning("crawl4ai_fetch empty page url=%s", url)
+        return "[fetch_failed: empty page]"[:max_chars]
+    text = text[:max_chars]
     logger.info("crawl4ai_fetch ok url=%s chars=%d", url, len(text))
     return text
+
+
+def _markdown_text(markdown: object) -> str:
+    """The pruned page text: ``fit_markdown`` (PruningContentFilter's
+    output), falling back to ``raw_markdown``. ``str(result.markdown)`` is
+    the raw page -- nav menus and boilerplate first -- so on long pages the
+    article body never made it into ``max_chars`` (#6). None/empty -> "".
+    """
+    if markdown is None:
+        return ""
+    fit = getattr(markdown, "fit_markdown", None)
+    if fit:
+        return str(fit)
+    raw = getattr(markdown, "raw_markdown", None)
+    if raw:
+        return str(raw)
+    return markdown if isinstance(markdown, str) else ""

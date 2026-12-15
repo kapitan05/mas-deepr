@@ -19,7 +19,11 @@ from mas_deepr.config import ModelSpec, Settings
 
 
 def _build_async_client(
-    *, api_key: str, base_url: str | None, settings: Settings
+    *,
+    api_key: str,
+    base_url: str | None,
+    settings: Settings,
+    timeout_s: float | None = None,
 ) -> AsyncOpenAI:
     """One ``AsyncOpenAI`` with a real read timeout and retry budget.
 
@@ -36,7 +40,10 @@ def _build_async_client(
     return AsyncOpenAI(
         api_key=api_key,
         base_url=base_url,
-        timeout=httpx.Timeout(settings.llm_request_timeout_s, connect=10.0),
+        timeout=httpx.Timeout(
+            timeout_s if timeout_s is not None else settings.llm_request_timeout_s,
+            connect=10.0,
+        ),
         max_retries=settings.llm_max_retries,
     )
 
@@ -61,6 +68,8 @@ def build_chat_client(
             api_key=settings.slm_api_key,
             base_url=settings.slm_base_url,
             settings=settings,
+            # Sized from the output caps, not the hosted-API 60 s (item 8d).
+            timeout_s=settings.slm_request_timeout_s,
         )
         return client_cls(model=spec.model_id, async_client=async_client)
 
@@ -86,6 +95,10 @@ def build_chat_client(
 
     base_url = spec.api_base_url or settings.judge_base_url
     async_client = _build_async_client(
-        api_key=api_key, base_url=base_url, settings=settings
+        api_key=api_key,
+        base_url=base_url,
+        settings=settings,
+        # ART checkpoints are vLLM too: same cap-sized timeout (item 8d).
+        timeout_s=settings.slm_request_timeout_s if spec.serves_vllm else None,
     )
     return client_cls(model=spec.model_id, async_client=async_client)

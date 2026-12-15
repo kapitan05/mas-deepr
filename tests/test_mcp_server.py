@@ -11,6 +11,8 @@ wouldn't actually intercept the call -- the cache decorator already holds
 a direct reference to the original function.
 """
 
+from pathlib import Path
+
 import pytest
 from fastmcp import Client
 
@@ -35,3 +37,34 @@ async def test_unknown_tool_call_is_not_a_crash(mcp_test_client: Client) -> None
         "not_a_real_tool", {"query": "x"}, raise_on_error=False
     )
     assert result.is_error
+
+
+@pytest.mark.asyncio
+async def test_fetch_page_ignores_rows_cached_by_the_old_fetch_kind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6: rows cached under kind "fetch" hold raw-markdown boilerplate; the
+    fixed fetch must use a new kind so those are never served again."""
+    from mas_deepr.config import Settings
+    from mas_deepr.mcp_backend import build_server
+    from mas_deepr.mcp_backend.providers import crawl4ai_fetch
+    from mas_deepr.tools.cache import WebCache
+
+    async def fake_fetch(url: str, *, timeout_s: float, max_chars: int) -> str:
+        return "fresh article body"
+
+    monkeypatch.setattr(crawl4ai_fetch, "fetch", fake_fetch)
+    db = tmp_path / "cache.sqlite3"
+    cache = WebCache(db)
+    old_key = cache.make_key("fetch", url="http://x", timeout_s=20.0, max_chars=8000)
+    cache.set(old_key, "fetch", {"value": "OLD BOILERPLATE"})
+
+    settings = Settings(
+        data_dir=tmp_path / "data",
+        runs_dir=tmp_path / "runs",
+        cache_db=db,
+        searxng_base_url="http://searxng.invalid",
+    )
+    async with Client(build_server(settings)) as client:
+        result = await client.call_tool("fetch_page", {"url": "http://x"})
+    assert result.data == "fresh article body"

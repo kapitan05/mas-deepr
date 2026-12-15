@@ -46,6 +46,7 @@ def checkpoint_spec(
             "key": model_key,
             "model_id": inference_name,
             "self_hosted": False,
+            "vllm_endpoint": True,
             "api_base_url": base_url,
             "api_key_env": CHECKPOINT_API_KEY_ENV,
         }

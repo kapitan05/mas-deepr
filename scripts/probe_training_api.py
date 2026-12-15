@@ -159,7 +159,7 @@ async def _create_model(
         model = await backend._client.models.create(
             project=project, name=name, base_model=base_model, return_existing=False
         )
-    except Exception as exc:
+    except Exception as exc:  # diagnostic: report and move on
         print(f"  [model         ] could not create {name}: {_describe_error(exc)}")
         return None
     print(
@@ -183,7 +183,7 @@ async def _try_create(
             trajectory_groups=groups,
             experimental_config=config,  # type: ignore[arg-type]
         )
-    except Exception as exc:
+    except Exception as exc:  # diagnostic: report and move on
         print(
             f"  [{label:<14}] REJECTED {time.monotonic() - t0:5.1f}s "
             f"{_describe_error(exc)}"

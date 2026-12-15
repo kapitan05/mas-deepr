@@ -25,6 +25,11 @@ class ModelSpec(BaseModel):
     # to the judge endpoint (backwards compatible with gpt-5-mini).
     api_base_url: str | None = None
     api_key_env: str | None = None  # name of the env var holding the API key
+    # True => the endpoint is our own vLLM even though it is routed like a
+    # hosted API (api_base_url) -- ART-served GRPO checkpoints, step 0
+    # included. Such endpoints get the same output caps, sampling profile and
+    # timeout as self-hosted models (item 8); see ``serves_vllm``.
+    vllm_endpoint: bool = False
     # False => this model can't do OpenAI-style function calling; the Browser
     # role needs the prompted-JSON-tools fallback (agents/topology.py).
     supports_native_tools: bool = True
@@ -58,6 +63,13 @@ class ModelSpec(BaseModel):
     # only the first call of any multi-call reply, so the history always
     # stays renderable.
     single_tool_call_per_turn: bool = False
+
+    @property
+    def serves_vllm(self) -> bool:
+        """Self-hosted vLLM or an ART checkpoint endpoint -- where the
+        per-role max_tokens caps, the Qwen eval sampling profile (top_k is a
+        vLLM extension) and the longer self-hosted timeout apply."""
+        return self.self_hosted or self.vllm_endpoint
 
     def resolved_api_key(self) -> str | None:
         """The API key for this spec, read from ``api_key_env`` if set."""

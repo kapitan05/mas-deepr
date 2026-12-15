@@ -356,3 +356,36 @@ async def test_role_turns_keep_original_leaked_text(tmp_path: Path) -> None:
     assert roles == ["manager", "browser", "browser_recovery", "synthesizer"]
     browser_turn = result.role_turns[1][1]
     assert browser_turn.text == _LEAK
+
+
+@pytest.mark.asyncio
+async def test_role_turns_record_each_agent_calls_inputs(tmp_path: Path) -> None:
+    """#8b: AgentTurn.messages holds only agent.run()'s output, so each turn
+    must also carry what went IN: role, system prompt, user prompt, tools."""
+    browser_tools = [{"type": "function", "function": {"name": "web_search"}}]
+    pipeline = ResearchPipeline(
+        manager=cast(Agent, _FakeAgent(["1. What is X?"])),
+        browser=cast(Agent, _FakeAgent(["Finding for X"])),
+        synthesizer=cast(Agent, _FakeAgent(["Final"])),
+        spec=_SPEC,
+        tracker=TelemetryTracker(tmp_path / "t.jsonl", run_id="s", phase="dev"),
+        role_instructions={"manager": "M-SYS", "browser": "B-SYS"},
+        role_tool_schemas={"browser": browser_tools},
+    )
+
+    result = await run_pipeline(
+        pipeline, "original question", question_id="q1", capture_logprobs=True
+    )
+
+    (m_role, m_turn), (_b_role, b_turn), (_s_role, s_turn) = result.role_turns
+    assert (m_role, m_turn.role) == ("manager", "manager")
+    assert m_turn.instructions == "M-SYS"
+    assert m_turn.prompt == "original question"
+    assert m_turn.tool_schemas is None
+    assert b_turn.role == "browser"
+    assert b_turn.instructions == "B-SYS"
+    assert b_turn.prompt == "What is X?"
+    assert b_turn.tool_schemas == browser_tools
+    # Unknown role -> empty instructions, never a crash.
+    assert s_turn.instructions == ""
+    assert "original question" in s_turn.prompt

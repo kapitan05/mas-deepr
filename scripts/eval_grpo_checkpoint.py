@@ -106,6 +106,16 @@ async def main() -> None:
     )
     from mas_deepr.rl.local_backend import add_local_gpu_args, local_model_kwargs
 
+    parser.add_argument(
+        "--sampling-profile",
+        choices=("train", "eval"),
+        default="train",
+        help="Sampling for vLLM endpoints (item 8b). 'train' (default) = vLLM "
+        "defaults, temperature 1.0 with no top-p/top-k: exactly how GRPO "
+        "rollouts sample, and how v4 was evaluated. 'eval' = Qwen's recommended "
+        "temperature 0.7 / top-p 0.8 / top-k 20. Evaluate the base model and "
+        "every arm with the same profile.",
+    )
     add_local_gpu_args(parser)
     args = parser.parse_args()
 
@@ -157,6 +167,7 @@ async def main() -> None:
             memory=args.memory,
             invocation_id=invocation_id,
             prefer_compiled_override=args.prefer_compiled,
+            sampling_profile=args.sampling_profile,
         )
         rows.append(df)
 

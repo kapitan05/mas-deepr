@@ -41,6 +41,7 @@ def test_grpo_model_name_requires_base_model(monkeypatch: pytest.MonkeyPatch) ->
         _run_main(monkeypatch, ["--grpo-model-name", "m"])
 
 
+@pytest.mark.art
 @pytest.mark.asyncio
 async def test_compile_against_checkpoint_serves_then_compiles(
     monkeypatch: pytest.MonkeyPatch,

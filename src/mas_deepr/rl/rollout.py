@@ -46,7 +46,7 @@ from mas_deepr.agents.topology import (
 )
 from mas_deepr.config import ModelSpec, Settings, behaviour_for_model_id, get_tool_scope
 from mas_deepr.data.schema import Question
-from mas_deepr.evals.judge import JudgeClient
+from mas_deepr.evals.judge import JudgeClient, JudgeParseError
 from mas_deepr.memory import get_memory_strategy
 from mas_deepr.rl.rubric_reward import (
     apply_reward_shaping,
@@ -95,14 +95,42 @@ def _as_art_message(
     return cast(ArtMessage, entry)
 
 
-def _tool_call_id(message: object) -> str | None:
-    """The ``call_id`` a tool-result message answers, if MAF captured one
-    on its content (``Content.from_function_result(call_id=...)``)."""
+def _function_result_text(content: object) -> str:
+    """Text of one MAF ``function_result`` content: ``.result``, falling
+    back to the text of its ``.items`` (same sources as
+    ``agents/context_budget.py::_result_text``)."""
+    result = getattr(content, "result", None)
+    if result is not None and str(result):
+        return str(result)
+    return "\n".join(
+        getattr(item, "text", None) or ""
+        for item in getattr(content, "items", None) or []
+        if getattr(item, "type", None) == "text"
+    )
+
+
+def _tool_entries(message: object) -> list[ArtMessage]:
+    """One tool-role entry per ``function_result`` content, each with its
+    own ``call_id`` (#8a). ``message.text`` can't be used: in
+    agent-framework-core 1.11 it joins only ``type == "text"`` contents, so
+    every real tool result read as "". A message with no function_result
+    content (hand-built test doubles) keeps its plain text."""
+    entries: list[ArtMessage] = []
     for content in getattr(message, "contents", None) or []:
+        if getattr(content, "type", None) != "function_result":
+            continue
         call_id = getattr(content, "call_id", None)
-        if call_id:
-            return str(call_id)
-    return None
+        entries.append(
+            _as_art_message(
+                "tool",
+                _function_result_text(content),
+                tool_call_id=str(call_id) if call_id else None,
+            )
+        )
+    if entries:
+        return entries
+    text = getattr(message, "text", None) or ""
+    return [_as_art_message("tool", text)]
 
 
 def _tool_calls(message: object) -> list[dict[str, Any]]:
@@ -163,8 +191,7 @@ def _entries_for_turn(turn: AgentTurn) -> list[_MessageOrChoice]:
                 else _as_art_message(role, text, tool_calls=_tool_calls(message))
             )
         elif role == "tool":
-            call_id = _tool_call_id(message)
-            entries.append(_as_art_message(role, text, tool_call_id=call_id))
+            entries.extend(_tool_entries(message))
         else:
             entries.append(_as_art_message(role, text))
     return entries
@@ -179,11 +206,14 @@ def build_trajectory_from_result(
 ) -> art.Trajectory:
     """Flatten one ``PipelineResult`` into an ``art.Trajectory``.
 
-    Concatenates the *real* Manager -> Browser* -> Synthesizer message
-    sequence (``result.role_turns``, populated only when ``run_pipeline``
-    was called with ``capture_logprobs=True`` -- see ``rollout_fn`` below)
-    into one trajectory, broadcasting the single downstream ``reward``
-    across every trainable span in it. This replaces the fabricated
+    Records the *real* Manager -> Browser* -> Synthesizer calls
+    (``result.role_turns``, populated only when ``run_pipeline`` was called
+    with ``capture_logprobs=True`` -- see ``rollout_fn`` below) as one
+    history per agent call: the first in ``messages_and_choices``/``tools``,
+    every later one in ``additional_histories``, each opening with that
+    call's system + user messages; ``metadata["history_roles"]`` names them
+    in order. The single downstream ``reward`` is broadcast across every
+    trainable span. This replaces the fabricated
     ``(question, final_answer)`` stub this function used to always return:
     trainable spans now carry the logprobs the policy actually produced
     under each role's real system prompt, instead of teacher-forcing text
@@ -254,16 +284,75 @@ def build_trajectory_from_result(
             }
         )
 
-    messages_and_choices: list[_MessageOrChoice] = []
+    # One history per agent call (#8d): each call is a separate conversation
+    # (own system prompt, own prompt, own tools), so gluing them into one
+    # fake conversation misrepresented what the model saw. Training is
+    # unaffected -- ART trains on each trainable Choice's own vLLM token
+    # ids, iterating histories in order (tests/test_rollout.py pins this).
+    # Replies cut at their max_tokens cap, per role (item 8c) -- a W&B
+    # metric, so caps that are too tight show up.
+    for role in _TRUNCATION_ROLES:
+        base_metrics[f"gen/truncated_{role}"] = float(
+            sum(turn.truncated for r, turn in result.role_turns if r == role)
+        )
+
+    histories: list[tuple[list[_MessageOrChoice], list[dict[str, Any]] | None]] = []
     for _role, turn in result.role_turns:
-        messages_and_choices.extend(_entries_for_turn(turn))
+        entries: list[_MessageOrChoice] = []
+        if turn.instructions:
+            entries.append(_as_art_message("system", turn.instructions))
+        if turn.prompt:
+            entries.append(_as_art_message("user", turn.prompt))
+        entries.extend(_entries_for_turn(turn))
+        histories.append((entries, turn.tool_schemas))
+    _require_vllm_token_ids(histories)
+    metadata["history_roles"] = ",".join(role for role, _turn in result.role_turns)
+    (messages_and_choices, tools), *later = histories
 
     return art.Trajectory(
         messages_and_choices=messages_and_choices,
+        tools=cast(Any, tools),
+        additional_histories=[
+            art.trajectories.LegacyHistory(
+                messages_and_choices=entries, tools=cast(Any, history_tools)
+            )
+            for entries, history_tools in later
+        ],
         reward=reward,
         metrics={**base_metrics, "num_role_turns": float(len(result.role_turns))},
         metadata=metadata,
     )
+
+
+_TRUNCATION_ROLES = (
+    "manager",
+    "browser",
+    "browser_recovery",
+    "synthesizer",
+    "compressor",
+)
+
+
+def _require_vllm_token_ids(
+    histories: list[tuple[list[_MessageOrChoice], list[dict[str, Any]] | None]],
+) -> None:
+    """Fail loudly if a trainable Choice (one with logprobs -- what ART
+    trains on with allow_training_without_logprobs=False) lacks vLLM's
+    ``prompt_token_ids``/``token_ids`` (#8e). ART 0.5.20 raises on this
+    itself today; this keeps a future ART/client change from silently
+    moving training onto re-rendered messages."""
+    for entries, _tools in histories:
+        for entry in entries:
+            if not isinstance(entry, OpenAIChoice) or entry.logprobs is None:
+                continue
+            # Same place ART reads them (art/preprocessing/vllm_tokens.py).
+            extra = entry.model_extra or {}
+            if "prompt_token_ids" not in extra or "token_ids" not in extra:
+                raise RuntimeError(
+                    "trainable Choice is missing vLLM prompt_token_ids/token_ids "
+                    "-- the endpoint must be called with return_token_ids "
+                    "(see agents/topology.py::_run_agent)"
+                )
 
 
 async def rollout_fn(
@@ -348,13 +437,18 @@ async def rollout_fn(
     extra_metrics: dict[str, float] | None = None
     if penalize_turns or penalize_hallucination:
         is_hallucinating = False
+        hallucination_parse_failed = False
         if penalize_hallucination:
-            is_hallucinating = await judge.grade_hallucination(
+            verdict = await judge.grade_hallucination(
                 question=question.prompt,
                 findings=result.findings,
                 response=result.final_answer,
                 question_id=question.question_id,
             )
+            # None = judge reply unparseable even after a retry (#12): keep
+            # the "not hallucinating" default, but make it visible.
+            is_hallucinating = bool(verdict)
+            hallucination_parse_failed = verdict is None
         reward, extra_metrics = apply_reward_shaping(
             base_score=reward,
             num_role_turns=len(result.role_turns),
@@ -362,6 +456,10 @@ async def rollout_fn(
             turn_penalty_weight=turn_penalty_weight if penalize_turns else 0.0,
             hallucination_penalty_weight=hallucination_penalty_weight,
         )
+        if penalize_hallucination:
+            extra_metrics["reward/hallucination_parse_failed"] = float(
+                hallucination_parse_failed
+            )
 
     return build_trajectory_from_result(
         question=question.prompt,
@@ -404,6 +502,8 @@ async def _run_rollout_pipeline(
         slm_api_key=model.inference_api_key or "EMPTY",
         slm_model=model.get_inference_name(step=step),
         mcp_enabled_tools=get_tool_scope(tool_scope),
+        # Always the policy's true distribution (item 8b), whatever .env says.
+        sampling_profile="train",
     )
     # Endpoint/name come from ART; *behaviour* (tool-call quirks, code-exec
     # support, context window) from the registry entry for the same base
@@ -431,6 +531,11 @@ async def _run_rollout_pipeline(
         pipeline,
         question.prompt,
         question_id=question.question_id,
+        # Same Settings values evals/runner.py passes -- without these,
+        # training silently used run_pipeline's own defaults (4 / 8) while
+        # eval followed .env (#22).
+        max_sub_queries=settings.max_sub_queries,
+        max_tool_calls_per_query=settings.max_tool_calls_per_query,
         memory=None if memory == "stateless" else get_memory_strategy(memory),
         capture_logprobs=True,
     )
@@ -446,6 +551,7 @@ class _RubricRollout:
     persistent_score: float
     persistent_verdicts: list[bool]
     is_hallucinating: bool
+    hallucination_parse_failed: bool = False
 
 
 async def _rubric_rollout(
@@ -477,9 +583,9 @@ async def _rubric_rollout(
         response=result.final_answer,
         question_id=question.question_id,
     )
-    is_hallucinating = False
+    verdict: bool | None = False
     if penalize_hallucination:
-        is_hallucinating = await judge.grade_hallucination(
+        verdict = await judge.grade_hallucination(
             question=question.prompt,
             findings=result.findings,
             response=result.final_answer,
@@ -489,7 +595,8 @@ async def _rubric_rollout(
         result=result,
         persistent_score=score,
         persistent_verdicts=[bool(d["satisfied"]) for d in details],
-        is_hallucinating=is_hallucinating,
+        is_hallucinating=bool(verdict),
+        hallucination_parse_failed=verdict is None,
     )
 
 
@@ -512,13 +619,17 @@ async def _finalize_with_evolving_rubrics(
     exactly as ``rollout_fn`` does."""
     assert question.rubrics is not None
     persistent = question.rubrics
-    evolving = await judge.generate_evolving_rubrics(
+    generated = await judge.generate_evolving_rubrics(
         prompt=question.prompt,
         rubrics=persistent,
         candidates=[(r.result.findings, r.result.final_answer) for r in rollouts],
         question_id=question.question_id,
         max_new=max_new,
     )
+    # None = judge reply unparseable even after a retry (#12): "no new
+    # rubrics", counted in rubrics/evolving_parse_failed.
+    evolving_parse_failed = generated is None
+    evolving = generated or []
     evolving_verdicts: list[list[bool]] = [[] for _ in rollouts]
     if evolving:
         graded = await asyncio.gather(
@@ -530,9 +641,32 @@ async def _finalize_with_evolving_rubrics(
                     question_id=question.question_id,
                 )
                 for r in rollouts
-            )
+            ),
+            return_exceptions=True,
         )
-        evolving_verdicts = [[bool(d["satisfied"]) for d in g[1]] for g in graded]
+        failures = [g for g in graded if isinstance(g, BaseException)]
+        if any(not isinstance(f, JudgeParseError) for f in failures):
+            raise next(f for f in failures if not isinstance(f, JudgeParseError))
+        if failures:
+            # One unparseable verdict on the *generated* rubrics would leave
+            # the group scored on different rubric sets -- drop the evolving
+            # rubrics for this group instead (persistent-only scoring, as
+            # for an unparseable generation) rather than failing every
+            # rollout in it (#12).
+            logger.warning(
+                "evolving rubric grading unparseable for %d of %d rollouts "
+                "(question %s); scoring on persistent rubrics only",
+                len(failures),
+                len(rollouts),
+                question.question_id,
+            )
+            evolving_parse_failed = True
+            evolving = []
+        else:
+            evolving_verdicts = [
+                [bool(d["satisfied"]) for d in cast(tuple[float, Any], g)[1]]
+                for g in graded
+            ]
     kept, scores = combine_with_evolving_rubrics(
         persistent=persistent,
         persistent_verdicts=[r.persistent_verdicts for r in rollouts],
@@ -547,6 +681,7 @@ async def _finalize_with_evolving_rubrics(
             "rubrics/persistent_score": r.persistent_score,
             "rubrics/evolving_generated": float(len(evolving)),
             "rubrics/evolving_kept": float(len(kept)),
+            "rubrics/evolving_parse_failed": float(evolving_parse_failed),
         }
         if penalize_turns or penalize_hallucination:
             reward, shaping = apply_reward_shaping(
@@ -557,6 +692,10 @@ async def _finalize_with_evolving_rubrics(
                 hallucination_penalty_weight=hallucination_penalty_weight,
             )
             metrics.update(shaping)
+            if penalize_hallucination:
+                metrics["reward/hallucination_parse_failed"] = float(
+                    r.hallucination_parse_failed
+                )
         trajectories.append(
             build_trajectory_from_result(
                 question=question.prompt,

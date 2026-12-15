@@ -49,29 +49,31 @@ def build_server(settings: Settings) -> FastMCP:
             "searxng", max_rate=settings.searxng_rate_per_min, time_period=60.0
         )(functools.partial(searxng.search, base_url=settings.searxng_base_url))
     )
-    _fetch = cached("fetch", cache)(
+    # "fetch_v2": rows under the old "fetch" kind hold raw-markdown
+    # boilerplate (#6) and must never be served again;
+    # scripts/clean_mcp_cache.py --drop-old-fetch removes them.
+    _fetch = cached("fetch_v2", cache)(
         concurrency_limited(
             "crawl4ai", max_concurrent=settings.crawl4ai_max_concurrent
         )(crawl4ai_fetch.fetch)
     )
     _s2 = cached("s2", cache)(
-        # aiolimiter's AsyncLimiter treats max_rate as a bucket *capacity*,
-        # not a bare rate: `async with limiter` acquires amount=1 by
-        # default, and acquire() requires 0 <= amount <= max_rate --
-        # confirmed live that AsyncLimiter(0.9, 1.0) makes every single
-        # acquire() raise "Amount must be a number between 0 and the
-        # maximum capacity" (0.9 < 1), a hard 100% failure, not a rate
-        # limit. Scaling both numbers by 10 keeps the same average rate
-        # (settings.semantic_scholar_rate_per_sec per second) while giving
-        # the bucket capacity room for amount=1 acquisitions.
+        # One call per 1/rate seconds with NO burst (#19): AsyncLimiter's
+        # max_rate is the bucket capacity, so capacity 1 over a 1/rate
+        # period paces calls evenly (the old (rate*10, 10 s) bucket let 9
+        # calls through at once and S2 answered with 429s). Concurrency 1
+        # on top, so a slow call never overlaps the next. 429s that still
+        # happen are retried with backoff inside semantic_scholar._s2_get.
         rate_limited(
             "semantic_scholar",
-            max_rate=settings.semantic_scholar_rate_per_sec * 10,
-            time_period=10.0,
+            max_rate=1,
+            time_period=1.0 / settings.semantic_scholar_rate_per_sec,
         )(
-            functools.partial(
-                semantic_scholar.search,
-                api_key=settings.semantic_scholar_api_key or None,
+            concurrency_limited("semantic_scholar", max_concurrent=1)(
+                functools.partial(
+                    semantic_scholar.search,
+                    api_key=settings.semantic_scholar_api_key or None,
+                )
             )
         )
     )

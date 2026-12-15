@@ -26,6 +26,7 @@ import argparse
 import asyncio
 import logging
 import uuid
+from typing import Literal
 
 import polars as pl
 
@@ -46,11 +47,17 @@ from mas_deepr.data import (
 )
 from mas_deepr.evals import (
     JudgeClient,
-    bootstrap_ci,
     generate_benchmark,
     grade_benchmark,
     write_results,
 )
+from mas_deepr.evals.runner import (
+    EvalRecord,
+    merge_for_regrade,
+    read_results,
+    records_to_df,
+)
+from mas_deepr.evals.summary import summarize_results
 from mas_deepr.logging_config import configure_logging
 from mas_deepr.memory import MEMORY_REGISTRY, get_memory_strategy
 from mas_deepr.prompts import has_compiled_prompt
@@ -139,9 +146,12 @@ async def _run_one(
     memory: str,
     invocation_id: str,
     prefer_compiled_override: bool | None = None,
+    regrade_errors: bool = False,
+    sampling_profile: Literal["train", "eval"] = "train",
 ) -> pl.DataFrame:
     settings = get_settings()
     settings.ensure_dirs()
+    settings.sampling_profile = sampling_profile
     settings.mcp_enabled_tools = get_tool_scope(_BENCHMARK_TOOL_SCOPE[benchmark])
     spec = get_model(model_key)
 
@@ -233,6 +243,11 @@ async def _run_one(
         output_path=generations_path,
         trajectory_logger=trajectory_logger,
     )
+    results_path = out_dir / f"{benchmark}_results.parquet"
+    if regrade_errors and results_path.exists():
+        # Reuse every grade the previous run got right for the same answer;
+        # only answers whose grading failed go back to the judge (#12).
+        generated = merge_for_regrade(generated, read_results(results_path))
     records = await grade_benchmark(
         generated,
         questions,
@@ -241,30 +256,27 @@ async def _run_one(
         cost_lookup=cost_lookup,
         trajectory_logger=trajectory_logger,
     )
-    write_results(records, out_dir / f"{benchmark}_results.parquet")
+    write_results(records, results_path)
+    return _summary_row(
+        records, milestone=milestone, model_key=model_key, benchmark=benchmark
+    )
 
-    # Exclude infra-error records from the accuracy CI -- an endpoint outage
-    # or judge parse crash isn't a wrong answer; n_errors below still makes a
-    # high-error run visible instead of silently dragging the mean down.
-    mean, lo, hi = bootstrap_ci([r.score for r in records if r.error is None])
+
+def _summary_row(
+    records: list[EvalRecord], *, milestone: str, model_key: str, benchmark: str
+) -> pl.DataFrame:
+    """One summary.parquet row. Errors are counted exactly as the charts
+    count them (evals/summary.py, #13): ``score_mean_all`` (main number;
+    model errors as 0, infra errors excluded) and ``score_mean_ok`` (all
+    errors excluded), each with a bootstrap CI, plus error counts per kind.
+    ``score_mean``/``n_errors`` stay as aliases for existing readers."""
     return pl.DataFrame(
         [
             {
                 "milestone": milestone,
                 "model": model_key,
                 "benchmark": benchmark,
-                "n": len(records),
-                "score_mean": mean,
-                "score_ci_lo": lo,
-                "score_ci_hi": hi,
-                "n_errors": sum(1 for r in records if r.error),
-                "latency_s_mean": (
-                    sum(r.latency_s for r in records) / len(records) if records else 0.0
-                ),
-                "cost_usd_mean": (
-                    sum(r.cost_usd for r in records) / len(records) if records else 0.0
-                ),
-                "cost_usd_total": sum(r.cost_usd for r in records),
+                **summarize_results(records_to_df(records)),
             }
         ]
     )
@@ -406,7 +418,29 @@ async def main() -> None:
         "are skipped instead of re-run. Omit for a normal fresh invocation "
         "(default, unchanged behavior).",
     )
+    parser.add_argument(
+        "--regrade-errors",
+        action="store_true",
+        help="With --resume-id: keep the previous run's successful grades "
+        "(same answer) from *_results.parquet and send only the answers whose "
+        "grading failed (judge/JudgeParseError errors) back to the judge.",
+    )
+    parser.add_argument(
+        "--sampling-profile",
+        choices=("train", "eval"),
+        default="train",
+        help="Sampling for vLLM endpoints (item 8b). 'train' (default) = vLLM "
+        "defaults, temperature 1.0 with no top-p/top-k: exactly how GRPO "
+        "rollouts sample, and how v4 was evaluated. 'eval' = Qwen's recommended "
+        "temperature 0.7 / top-p 0.8 / top-k 20. Evaluate the base model and "
+        "every arm with the same profile.",
+    )
     args = parser.parse_args()
+    if args.regrade_errors and not args.resume_id:
+        parser.error(
+            "--regrade-errors needs --resume-id (the generations file to "
+            "re-grade from); without it every question would be re-generated"
+        )
 
     configure_logging(logging.getLevelName(args.log_level.upper()))
 
@@ -444,6 +478,8 @@ async def main() -> None:
                     benchmark_limits=benchmark_limits,
                     memory=args.memory,
                     invocation_id=invocation_id,
+                    regrade_errors=args.regrade_errors,
+                    sampling_profile=args.sampling_profile,
                 )
             )
 
