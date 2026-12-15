@@ -19,7 +19,7 @@ record, no separate join against telemetry or the pipeline needed.
 import asyncio
 import json
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -29,6 +29,7 @@ from mas_deepr.agents import ResearchPipeline, run_pipeline
 from mas_deepr.data.schema import Question
 from mas_deepr.evals.graders import exact_match, extract_final_answer
 from mas_deepr.evals.judge import JudgeClient
+from mas_deepr.evals.summary import classify_generation_error
 from mas_deepr.memory import MemoryStrategy
 from mas_deepr.telemetry import Timer
 
@@ -62,6 +63,9 @@ class EvalRecord:
     context_stats: dict[str, int] = field(default_factory=dict)
     # Tool-call guard counters (ToolGuardStats.as_dict()).
     tool_guard_stats: dict[str, int] = field(default_factory=dict)
+    # "model" (scored 0, counted) or "infra" (excluded, re-gradable) when
+    # ``error`` is set -- see evals/summary.py (#13).
+    error_kind: str | None = None
 
 
 async def _grade(
@@ -236,6 +240,7 @@ async def generate_benchmark(
                     metric="error",
                     score=0.0,
                     error=f"{type(e).__name__}: {e}",
+                    error_kind=classify_generation_error(e),
                     question=question.prompt,
                     gold_answer=question.answer,
                     graded=True,
@@ -295,12 +300,17 @@ async def grade_benchmark(
             try:
                 graded = await _grade(question, record.final_answer, judge)
             except Exception as e:
+                # A grading failure (judge error, JudgeParseError) is infra,
+                # not the model's: excluded from scores, and the answer is
+                # kept so --regrade-errors can re-judge it (#12/#13).
                 graded = EvalRecord(
                     question_id=record.question_id,
                     source=record.source,
                     metric="error",
                     score=0.0,
+                    final_answer=record.final_answer,
                     error=f"{type(e).__name__}: {e}",
+                    error_kind="infra",
                 )
             # _grade() only sets question_id/source/metric/score/final_answer
             # -- carry over everything generate_benchmark already filled in.
@@ -378,10 +388,57 @@ def records_to_df(records: list[EvalRecord]) -> pl.DataFrame:
                 "gold_answer": r.gold_answer,
                 "findings": r.findings,
                 "graded": r.graded,
+                "error_kind": r.error_kind,
             }
             for r in records
-        ]
+        ],
+        schema_overrides={"error": pl.Utf8, "error_kind": pl.Utf8},
     )
+
+
+def read_results(path: Path) -> list[EvalRecord]:
+    """Records back from a ``*_results.parquet`` (``write_results``).
+    Columns the file lacks (older files: no ``error_kind``) keep their
+    ``EvalRecord`` defaults."""
+    known = {f.name for f in fields(EvalRecord)}
+    return [
+        EvalRecord(**{k: v for k, v in row.items() if k in known})
+        for row in pl.read_parquet(path).iter_rows(named=True)
+    ]
+
+
+def merge_for_regrade(
+    generated: list[EvalRecord], previous: list[EvalRecord]
+) -> list[EvalRecord]:
+    """For ``--regrade-errors``: reuse a previous run's grade wherever it
+    succeeded for the very same answer, so ``grade_benchmark`` re-judges
+    only the answers whose grading failed (#12).
+
+    A previous record is reused only when it has no error and its
+    ``final_answer`` equals the freshly loaded generation's -- so a results
+    file from a different invocation can never leak in a stale score.
+    Everything else (judge errors, changed answers, generation errors)
+    stays as generated."""
+    by_id = {r.question_id: r for r in previous}
+    merged = []
+    for record in generated:
+        prev = by_id.get(record.question_id)
+        if (
+            prev is not None
+            and not record.graded
+            and prev.graded
+            and prev.error is None
+            and prev.final_answer == record.final_answer
+        ):
+            record = replace(
+                record,
+                metric=prev.metric,
+                score=prev.score,
+                cost_usd=prev.cost_usd,
+                graded=True,
+            )
+        merged.append(record)
+    return merged
 
 
 def write_results(records: list[EvalRecord], path: Path) -> None:

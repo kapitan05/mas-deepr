@@ -210,3 +210,128 @@ async def test_grade_benchmark_relooks_up_cost_after_grading(
     assert generated[0].cost_usd == 0.001
     graded = await grade_benchmark(generated, [_q("f1")], cost_lookup=lambda qid: 0.009)
     assert graded[0].cost_usd == 0.009
+
+
+# --- #12 / #13: error kinds, kept answers, re-grading judge errors ---------
+
+
+@pytest.mark.asyncio
+async def test_generation_timeout_is_a_model_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def timing_out(*args: Any, **kwargs: Any) -> PipelineResult:
+        raise TimeoutError("60 s generation timeout")
+
+    monkeypatch.setattr(runner_module, "run_pipeline", timing_out)
+    (record,) = await generate_benchmark(_FAKE_PIPELINE, [_q("t1")])
+    assert record.error_kind == "model"
+
+
+class _RaisingJudge:
+    async def grade_research_rubrics(self, **kwargs: Any) -> Any:
+        from mas_deepr.evals.judge import JudgeParseError
+
+        raise JudgeParseError("no valid JSON list in judge output")
+
+
+def _rubric_q(qid: str) -> Question:
+    from mas_deepr.data.schema import RubricCriterion
+
+    q = _q(qid)
+    q.source = "research_rubrics"
+    q.rubrics = [RubricCriterion(criterion="c1", weight=1.0, axis="Grounding")]
+    return q
+
+
+@pytest.mark.asyncio
+async def test_judge_error_record_keeps_final_answer_and_is_infra(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _patch_run_pipeline(monkeypatch, {"j1": "the report"})
+    q = _rubric_q("j1")
+    generated = await generate_benchmark(_FAKE_PIPELINE, [q])
+    (record,) = await grade_benchmark(
+        generated, [q], judge=cast(JudgeClient, _RaisingJudge())
+    )
+    assert record.metric == "error"
+    assert record.error_kind == "infra"
+    assert record.final_answer == "the report"
+
+
+def test_results_parquet_roundtrip_keeps_error_kind(tmp_path: Path) -> None:
+    from mas_deepr.evals.runner import EvalRecord, read_results, write_results
+
+    rec = EvalRecord(
+        question_id="a",
+        source="frames",
+        metric="error",
+        score=0.0,
+        final_answer="ans",
+        error="JudgeParseError: x",
+        error_kind="infra",
+        graded=True,
+    )
+    write_results([rec], tmp_path / "r.parquet")
+    (back,) = read_results(tmp_path / "r.parquet")
+    assert (back.error_kind, back.final_answer, back.graded) == ("infra", "ans", True)
+
+
+def test_merge_for_regrade_reuses_good_grades_and_regrades_judge_errors() -> None:
+    """--regrade-errors: keep every successfully graded answer, re-judge only
+    the ones whose grading failed (same generated answer)."""
+    from mas_deepr.evals.runner import EvalRecord, merge_for_regrade
+
+    def gen(qid: str, answer: str) -> EvalRecord:
+        return EvalRecord(
+            question_id=qid,
+            source="research_rubrics",
+            metric="ungraded",
+            score=0.0,
+            final_answer=answer,
+        )
+
+    generated = [gen("ok", "A"), gen("judge_err", "B"), gen("changed", "C2")]
+    generated.append(
+        EvalRecord(
+            question_id="gen_err",
+            source="research_rubrics",
+            metric="error",
+            score=0.0,
+            error="TimeoutError",
+            error_kind="model",
+            graded=True,
+        )
+    )
+    previous = [
+        EvalRecord(
+            question_id="ok",
+            source="research_rubrics",
+            metric="rubric_compliance",
+            score=0.8,
+            final_answer="A",
+            graded=True,
+        ),
+        EvalRecord(
+            question_id="judge_err",
+            source="research_rubrics",
+            metric="error",
+            score=0.0,
+            final_answer="B",
+            error="JudgeParseError: x",
+            error_kind="infra",
+            graded=True,
+        ),
+        EvalRecord(
+            question_id="changed",
+            source="research_rubrics",
+            metric="rubric_compliance",
+            score=0.9,
+            final_answer="C1",
+            graded=True,
+        ),
+    ]
+    merged = {r.question_id: r for r in merge_for_regrade(generated, previous)}
+    assert (merged["ok"].graded, merged["ok"].score) == (True, 0.8)
+    assert merged["judge_err"].graded is False  # goes back to the judge
+    assert merged["changed"].graded is False  # different answer: not reused
+    assert merged["gen_err"].error_kind == "model"  # untouched

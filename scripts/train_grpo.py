@@ -350,7 +350,11 @@ async def main() -> None:
     await model.register(backend)
 
     tracker = TelemetryTracker(
-        settings.runs_dir / "grpo" / "telemetry.jsonl", run_id="grpo", phase="post-grpo"
+        settings.runs_dir / "grpo" / "telemetry.jsonl",
+        # Per-arm run id (#22): "grpo" for every arm made judge/rollout rows
+        # from different runs indistinguishable in the shared telemetry file.
+        run_id=args.model_name,
+        phase="post-grpo",
     )
     judge = JudgeClient(
         spec=get_model(args.judge_model), settings=settings, tracker=tracker

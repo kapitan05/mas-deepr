@@ -128,3 +128,38 @@ def test_wikipedia_only_config_for_ban_risk_free_run(
     tool_names = {t.name for t in pipeline.browser.default_options["tools"]}
     assert "web_search" not in tool_names
     assert "wikipedia_search" in tool_names
+
+
+def test_pipeline_records_role_instructions_and_tool_schemas(
+    settings: Settings, tmp_path: Path
+) -> None:
+    """#8b/c: the stored trajectory needs each role's system prompt and the
+    tool schemas the model was offered -- build_pipeline keeps both per role."""
+    from mas_deepr.prompts import load_prompt
+
+    settings.mcp_enabled_tools = "web_search,fetch_page"
+    pipeline = build_pipeline(
+        spec=get_model("gpt-4.1"), settings=settings, tracker=_tracker(tmp_path)
+    )
+    for role in ("manager", "browser", "synthesizer"):
+        assert pipeline.role_instructions[role] == load_prompt(role).instructions
+    assert pipeline.role_instructions["browser_recovery"] == (
+        load_prompt("browser").instructions
+    )
+    assert pipeline.role_instructions["compressor"] == (
+        load_prompt("compressor").instructions
+    )
+
+    browser_schemas = pipeline.role_tool_schemas["browser"]
+    assert browser_schemas is not None
+    assert {s["function"]["name"] for s in browser_schemas} == {
+        "web_search",
+        "fetch_page",
+    }
+    assert all(s["type"] == "function" for s in browser_schemas)
+    synth_schemas = pipeline.role_tool_schemas["synthesizer"]
+    assert synth_schemas is not None and len(synth_schemas) == 1
+    # Tool-less roles record None -- exactly what the model saw.
+    assert pipeline.role_tool_schemas["manager"] is None
+    assert pipeline.role_tool_schemas["browser_recovery"] is None
+    assert pipeline.role_tool_schemas["compressor"] is None

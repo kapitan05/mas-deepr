@@ -74,3 +74,49 @@ async def test_fetch_exception_does_not_raise() -> None:
         text = await fetch("http://x.com", timeout_s=5.0, max_chars=100)
 
     assert "fetch_failed" in text
+
+
+class _FakeMarkdown:
+    """crawl4ai's MarkdownGenerationResult: str() is raw_markdown, the
+    PruningContentFilter output is .fit_markdown."""
+
+    def __init__(self, raw_markdown: str, fit_markdown: str) -> None:
+        self.raw_markdown = raw_markdown
+        self.fit_markdown = fit_markdown
+
+    def __str__(self) -> str:
+        return self.raw_markdown
+
+
+async def _fetch_with(markdown: Any) -> str:
+    result = _FakeResult(success=True)
+    result.markdown = markdown
+    with patch(
+        "mas_deepr.mcp_backend.providers.crawl4ai_fetch.AsyncWebCrawler",
+        return_value=_fake_crawler(result),
+    ):
+        return await fetch("http://x.com", timeout_s=5.0, max_chars=1000)
+
+
+@pytest.mark.asyncio
+async def test_fetch_prefers_pruned_fit_markdown_over_raw() -> None:
+    """#6: str(result.markdown) is the raw page -- nav/boilerplate first --
+    so the pruning filter's output was thrown away."""
+    text = await _fetch_with(_FakeMarkdown("NAV MENU boilerplate", "Article body."))
+    assert text == "Article body."
+
+
+@pytest.mark.asyncio
+async def test_fetch_falls_back_to_raw_markdown_when_fit_is_empty() -> None:
+    text = await _fetch_with(_FakeMarkdown("Raw page text.", ""))
+    assert text == "Raw page text."
+
+
+@pytest.mark.asyncio
+async def test_fetch_none_markdown_is_a_failure_marker_not_none() -> None:
+    assert await _fetch_with(None) == "[fetch_failed: empty page]"
+
+
+@pytest.mark.asyncio
+async def test_fetch_empty_markdown_is_a_failure_marker() -> None:
+    assert await _fetch_with(_FakeMarkdown("", "")) == "[fetch_failed: empty page]"

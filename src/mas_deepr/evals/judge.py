@@ -13,7 +13,9 @@ reward signal.
 """
 
 import json
+import logging
 import re
+from collections.abc import Callable
 from typing import Any
 
 from agent_framework import Agent
@@ -22,6 +24,11 @@ from mas_deepr.config import ModelSpec, Settings
 from mas_deepr.data.schema import RubricCriterion
 from mas_deepr.llm import build_chat_client
 from mas_deepr.telemetry import TelemetryTracker, Timer, usage_from_response
+
+logger = logging.getLogger(__name__)
+
+# Appended to the prompt for the single retry after an unparseable reply.
+_JSON_ONLY_RETRY = "\n\nReturn only the JSON."
 
 # Verbatim from openai/simple-evals browsecomp_eval.py (GRADER_TEMPLATE).
 _BROWSECOMP_GRADER_TEMPLATE = """
@@ -98,6 +105,15 @@ _EVOLVING_FINDINGS_CHARS = 1500
 _EVOLVING_ANSWER_CHARS = 2500
 
 
+class JudgeParseError(ValueError):
+    """The judge's reply held no JSON of the expected shape (#12). Raised
+    instead of silently scoring 0; ``raw`` keeps the reply for logging."""
+
+    def __init__(self, message: str, *, raw: str = "") -> None:
+        super().__init__(message)
+        self.raw = raw
+
+
 class JudgeClient:
     """Wraps a frontier judge model behind the same Agent/telemetry pattern
     used by the research pipeline, so judge calls are logged identically."""
@@ -115,8 +131,25 @@ class JudgeClient:
         self._tracker = tracker
 
     async def _run(self, prompt: str, *, question_id: str) -> str:
+        failure: Exception | None = None
         with Timer() as t:
-            resp = await self._agent.run(prompt)
+            try:
+                resp = await self._agent.run(prompt)
+            except Exception as e:
+                failure = e
+        if failure is not None:
+            # Recorded like _run_agent's failures (#12) -- after the Timer
+            # block, so latency_s is the real time spent (item 8e).
+            self._tracker.record(
+                role="judge",
+                spec=self._spec,
+                input_tokens=0,
+                output_tokens=0,
+                latency_s=t.elapsed_s,
+                question_id=question_id,
+                error=f"{type(failure).__name__}: {failure}",
+            )
+            raise failure
         input_tokens, output_tokens = usage_from_response(resp)
         self._tracker.record(
             role="judge",
@@ -127,6 +160,28 @@ class JudgeClient:
             question_id=question_id,
         )
         return resp.text or ""
+
+    async def _run_parsed[T](
+        self, prompt: str, *, question_id: str, parse: Callable[[str], T]
+    ) -> T:
+        """Run the judge and parse its JSON; on a parse failure retry once
+        with "Return only the JSON". A second failure logs the first 500
+        chars of the reply and raises ``JudgeParseError`` (#12)."""
+        out = await self._run(prompt, question_id=question_id)
+        try:
+            return parse(out)
+        except JudgeParseError:
+            logger.info("judge reply unparseable, retrying question_id=%s", question_id)
+        out = await self._run(prompt + _JSON_ONLY_RETRY, question_id=question_id)
+        try:
+            return parse(out)
+        except JudgeParseError as e:
+            logger.warning(
+                "judge reply unparseable after retry question_id=%s: %r",
+                question_id,
+                out[:500],
+            )
+            raise JudgeParseError(str(e), raw=out) from e
 
     async def grade_browsecomp(
         self, *, question: str, correct_answer: str, response: str, question_id: str
@@ -158,8 +213,13 @@ class JudgeClient:
             f"Response:\n{response}\n\n"
             f"Rubric criteria:\n{rubric_lines}"
         )
-        out = await self._run(judge_prompt, question_id=question_id)
-        verdicts = _parse_rubric_verdicts(out, num_criteria=len(rubrics))
+        # Raises JudgeParseError when unparseable even after one retry: an
+        # eval error record / a failed training rollout, never a silent 0.
+        verdicts = await self._run_parsed(
+            judge_prompt,
+            question_id=question_id,
+            parse=lambda out: _parse_rubric_verdicts(out, num_criteria=len(rubrics)),
+        )
         score = _weighted_rubric_score(rubrics, verdicts)
         return score, [
             {"criterion": r.criterion, "satisfied": v}
@@ -173,15 +233,16 @@ class JudgeClient:
         findings: list[str],
         response: str,
         question_id: str,
-    ) -> bool:
+    ) -> bool | None:
         """Cheap, reusable fabrication check for GRPO reward shaping
         (``rl/rubric_reward.py::apply_reward_shaping``) -- same judge client
         already configured for the rollout (no new provider, billed the
-        same way as every other judge call). Deliberately conservative:
-        defaults to "not hallucinating" both when the judge says so AND
-        when its response fails to parse -- a judge hiccup must not
-        silently zero out a rollout's reward via the shaping penalty (see
-        ``_parse_hallucination_verdict``).
+        same way as every other judge call).
+
+        Returns None when the reply can't be parsed even after one retry:
+        callers treat that as "not hallucinating" (a judge hiccup must not
+        tank a rollout's reward via the shaping penalty) but count it --
+        ``reward/hallucination_parse_failed`` (#12).
         """
         findings_block = (
             "\n".join(f"- {f}" for f in findings) if findings else "(no findings)"
@@ -192,8 +253,14 @@ class JudgeClient:
             f"Findings:\n{findings_block}\n\n"
             f"Final answer: {response}"
         )
-        out = await self._run(judge_prompt, question_id=question_id)
-        return _parse_hallucination_verdict(out)
+        try:
+            return await self._run_parsed(
+                judge_prompt,
+                question_id=question_id,
+                parse=_parse_hallucination_verdict,
+            )
+        except JudgeParseError:
+            return None
 
     async def generate_evolving_rubrics(
         self,
@@ -203,7 +270,7 @@ class JudgeClient:
         candidates: list[tuple[list[str], str]],
         question_id: str,
         max_new: int = 5,
-    ) -> list[RubricCriterion]:
+    ) -> list[RubricCriterion] | None:
         """DR Tulu's RLER rubric generator (arXiv:2511.19399, Sec. 3.1),
         scoped down: given the question, its existing ("persistent")
         rubrics and one GRPO group's rollouts -- each as ``(findings,
@@ -212,9 +279,10 @@ class JudgeClient:
         discriminate within the group. Positive criteria get weight +1,
         negative ones -1 (the paper doesn't publish its weights).
 
-        Same judge client as every other judge call. Returns ``[]`` when
-        the judge's output doesn't parse, so a judge hiccup degrades to
-        persistent-rubric-only scoring rather than failing the rollout.
+        Same judge client as every other judge call. Returns None when the
+        judge's output doesn't parse even after one retry -- callers treat
+        it as "no new rubrics" (persistent-rubric-only scoring rather than
+        failing the rollout) and count it (#12).
         """
         blocks = []
         for i, (findings, answer) in enumerate(candidates):
@@ -231,8 +299,14 @@ class JudgeClient:
             f"Research question: {prompt}\n\n"
             f"Existing criteria:\n{existing}\n\n" + "\n\n".join(blocks)
         )
-        out = await self._run(judge_prompt, question_id=question_id)
-        return _parse_evolving_rubrics(out, max_new=max_new)
+        try:
+            return await self._run_parsed(
+                judge_prompt,
+                question_id=question_id,
+                parse=lambda out: _parse_evolving_rubrics(out, max_new=max_new),
+            )
+        except JudgeParseError:
+            return None
 
 
 def _weighted_rubric_score(
@@ -265,20 +339,52 @@ def _weighted_rubric_score(
     return max(0.0, achieved_weight / total_weight)
 
 
+def _extract_json(raw: str, *, expect: type, validate: Callable[[Any], bool]) -> Any:
+    """First JSON value in ``raw`` of type ``expect`` that passes
+    ``validate`` (#12).
+
+    Decodes with ``json.JSONDecoder().raw_decode`` at every ``[`` / ``{``
+    instead of a greedy ``[.*]`` regex -- which spanned from the first
+    bracket in any prose ("[Reasoning] ...") to the last one, failed
+    ``json.loads`` and silently scored 0. Raises ``JudgeParseError`` when
+    nothing fits."""
+    opener = "[" if expect is list else "{"
+    decoder = json.JSONDecoder()
+    idx = raw.find(opener)
+    while idx != -1:
+        try:
+            value, _end = decoder.raw_decode(raw, idx)
+        except json.JSONDecodeError:
+            value = None
+        if isinstance(value, expect) and validate(value):
+            return value
+        idx = raw.find(opener, idx + 1)
+    raise JudgeParseError(f"no valid JSON {expect.__name__} in judge output", raw=raw)
+
+
+def _is_rubric_verdict(item: Any) -> bool:
+    # bool is an int subclass: "index": true must not become index 1.
+    index = item.get("index") if isinstance(item, dict) else None
+    return (
+        isinstance(index, int)
+        and not isinstance(index, bool)
+        and isinstance(item.get("satisfied"), bool)
+    )
+
+
 def _parse_rubric_verdicts(raw: str, *, num_criteria: int) -> list[bool]:
-    """Parse the judge's JSON array; default unparseable/missing entries to False."""
+    """Parse the judge's ``[{"index": int, "satisfied": bool}, ...]``.
+
+    Indices the judge left out (or out of range) default to False; a reply
+    with no valid array raises ``JudgeParseError`` instead of scoring 0."""
+    parsed = _extract_json(
+        raw, expect=list, validate=lambda v: all(_is_rubric_verdict(i) for i in v)
+    )
     verdicts = [False] * num_criteria
-    match = re.search(r"\[.*\]", raw, re.DOTALL)
-    if not match:
-        return verdicts
-    try:
-        parsed = json.loads(match.group(0))
-    except json.JSONDecodeError:
-        return verdicts
     for item in parsed:
-        idx = item.get("index")
-        if isinstance(idx, int) and 0 <= idx < num_criteria:
-            verdicts[idx] = bool(item.get("satisfied", False))
+        idx = item["index"]
+        if 0 <= idx < num_criteria:
+            verdicts[idx] = item["satisfied"]
     return verdicts
 
 
@@ -286,16 +392,13 @@ def _parse_evolving_rubrics(raw: str, *, max_new: int) -> list[RubricCriterion]:
     """Parse ``[{"type": "positive"|"negative", "criterion": str}, ...]``
     into weighted criteria (+1 / -1). Malformed entries, unknown types,
     empty or duplicate criteria are skipped; at most ``max_new`` are kept;
-    anything unparseable yields ``[]`` (default-safe: no new rubrics)."""
-    match = re.search(r"\[.*\]", raw, re.DOTALL)
-    if not match:
-        return []
-    try:
-        parsed = json.loads(match.group(0))
-    except json.JSONDecodeError:
-        return []
-    if not isinstance(parsed, list):
-        return []
+    a reply with no array of objects at all (an empty array is a valid "no
+    new criteria") raises ``JudgeParseError``."""
+    parsed = _extract_json(
+        raw,
+        expect=list,
+        validate=lambda v: not v or any(isinstance(i, dict) for i in v),
+    )
     out: list[RubricCriterion] = []
     seen: set[str] = set()
     for item in parsed:
@@ -322,17 +425,12 @@ def _parse_evolving_rubrics(raw: str, *, max_new: int) -> list[RubricCriterion]:
 
 
 def _parse_hallucination_verdict(raw: str) -> bool:
-    """Parse ``{"hallucinated": bool}``; default to False (not hallucinating)
-    on any parse failure -- same "default-safe" shape as
-    ``_parse_rubric_verdicts``, but the safe default here is specifically
-    "don't penalize" rather than "don't credit": a garbled judge response
-    must not silently tank a rollout's reward through the shaping penalty.
-    """
-    match = re.search(r"\{.*\}", raw, re.DOTALL)
-    if not match:
-        return False
-    try:
-        parsed = json.loads(match.group(0))
-    except json.JSONDecodeError:
-        return False
-    return bool(parsed.get("hallucinated", False))
+    """Parse ``{"hallucinated": bool}``; raises ``JudgeParseError`` when no
+    such object is present (``grade_hallucination`` turns that into the
+    conservative "not hallucinating" default, after one retry)."""
+    parsed = _extract_json(
+        raw,
+        expect=dict,
+        validate=lambda v: isinstance(v.get("hallucinated"), bool),
+    )
+    return bool(parsed["hallucinated"])

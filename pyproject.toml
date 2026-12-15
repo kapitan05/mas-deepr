@@ -100,15 +100,22 @@ ignore_missing_imports = true
 module = ["boto3.*", "botocore.*"]
 ignore_missing_imports = true
 
+# pyarrow -- arrives only through an optional extra (via datasets), so CI's
+# default environment doesn't have it; scripts/probe_training_api.py imports it.
+[[tool.mypy.overrides]]
+module = ["pyarrow.*"]
+ignore_missing_imports = true
+
 # tests/test_rollout.py's `# type: ignore[...]` comments suppress real
 # type errors only when checked against art's *real* types (rl-art extra
 # installed) -- under the override above (CI's default, no rl-art extra),
 # those expressions become untyped Any and the same comments are flagged
-# "unused" instead. Scoped to this one file, not the project-wide
-# warn_unused_ignores setting, since every other file's ignores stay
-# meaningful either way.
+# "unused" instead. tests/test_local_backend.py and
+# scripts/probe_training_api.py are in the same situation. Scoped to these
+# files, not the project-wide warn_unused_ignores setting, since every other
+# file's ignores stay meaningful either way.
 [[tool.mypy.overrides]]
-module = ["test_rollout"]
+module = ["test_rollout", "test_local_backend", "probe_training_api"]
 warn_unused_ignores = false
 
 [tool.pytest.ini_options]

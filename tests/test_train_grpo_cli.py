@@ -183,6 +183,14 @@ def test_no_hardcoded_model_name_left_in_registration_or_wandb_sink() -> None:
     assert "run_name=args.model_name" in source
 
 
+def test_telemetry_run_id_is_the_model_name_not_grpo() -> None:
+    """#22: run_id="grpo" made judge/rollout telemetry rows from different
+    arms indistinguishable."""
+    source = _SCRIPT_PATH.read_text()
+    assert 'run_id="grpo"' not in source
+    assert "run_id=args.model_name" in source
+
+
 def test_reward_shaping_flags_default_off() -> None:
     module = _load_train_grpo()
     parser = _build_parser(module)

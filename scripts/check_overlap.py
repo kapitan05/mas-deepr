@@ -18,6 +18,7 @@ from collections import defaultdict
 
 from mas_deepr.config import get_settings
 from mas_deepr.data import (
+    Question,
     build_train_pool,
     load_dr_tulu_paper_rubrics,
     load_frames,
@@ -33,9 +34,18 @@ def ngrams(toks: list[str], n: int) -> set[str]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--ngram", type=int, default=8, help="n-gram length for candidate search")
-    parser.add_argument("--jaccard", type=float, default=0.6, help="flag pairs at or above this word overlap")
-    parser.add_argument("--show", type=int, default=10, help="max pairs printed per benchmark and kind")
+    parser.add_argument(
+        "--ngram", type=int, default=8, help="n-gram length for candidate search"
+    )
+    parser.add_argument(
+        "--jaccard",
+        type=float,
+        default=0.6,
+        help="flag pairs at or above this word overlap",
+    )
+    parser.add_argument(
+        "--show", type=int, default=10, help="max pairs printed per benchmark and kind"
+    )
     args = parser.parse_args()
 
     s = get_settings()
@@ -52,7 +62,7 @@ def main() -> None:
     print(f"train questions: {len(train)}")
 
     # Pass 1 lookup: normalized text -> training question
-    train_norm = {}
+    train_norm: dict[str, Question] = {}
     # Pass 2 lookup: n-gram -> training question indices
     index: dict[str, set[int]] = defaultdict(set)
     train_words: list[set[str]] = []
@@ -73,7 +83,9 @@ def main() -> None:
                 continue
             toks = norm.split()
             words = set(toks)
-            cands = set().union(*(index.get(g, set()) for g in ngrams(toks, args.ngram)))
+            cands = set().union(
+                *(index.get(g, set()) for g in ngrams(toks, args.ngram))
+            )
             if cands:
                 ngram_hits += 1
             for i in cands:
