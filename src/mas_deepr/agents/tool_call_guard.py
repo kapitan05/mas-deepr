@@ -51,6 +51,13 @@ the reply is left untouched for the C1 safety net in ``run_pipeline``.
    sees that call's result next turn and asks for the next one itself --
    the one-call-per-turn rhythm the template was built for.
 
+4. Per-run allowance (``current_tool_allowance``). One question has a total
+   tool-call budget split over its Browsers, so each Browser run gets its own
+   limit; MAF's ``max_function_calls`` can't hold it (one client serves many
+   questions at once). Once the run's history holds that many calls, the next
+   request becomes the final turn of case 1. Like MAF's limit it is checked
+   between turns: a parallel batch that crosses it is still executed whole.
+
 History rule (same as context_budget.py): request-side changes go into new
 lists/dicts, never into objects MAF keeps in its loop history.
 """
@@ -96,6 +103,23 @@ class ToolGuardStats:
 current_tool_guard_stats: contextvars.ContextVar[ToolGuardStats | None] = (
     contextvars.ContextVar("current_tool_guard_stats", default=None)
 )
+
+
+current_tool_allowance: contextvars.ContextVar[int | None] = contextvars.ContextVar(
+    "current_tool_allowance", default=None
+)
+
+
+def _allowance_spent(messages: Sequence[Any]) -> bool:
+    allowance = current_tool_allowance.get()
+    if allowance is None:
+        return False
+    made = sum(
+        getattr(c, "type", None) == "function_call"
+        for m in messages
+        for c in getattr(m, "contents", None) or []
+    )
+    return made >= allowance
 
 
 def _tool_name(tool: Any) -> str | None:
@@ -347,6 +371,11 @@ class ToolCallGuardMiddleware(ChatMiddleware):
         stats = current_tool_guard_stats.get()
 
         if tools and options.get("tool_choice") == "none":
+            await self._final_turn(context, call_next, options, tools, stats)
+            return
+        if tools and _allowance_spent(context.messages):
+            options = {**options, "tool_choice": "none"}
+            context.options = options
             await self._final_turn(context, call_next, options, tools, stats)
             return
 

@@ -90,7 +90,9 @@ class Settings(BaseSettings):
     tavily_api_key: str = Field(default="", validation_alias="TAVILY_API_KEY")
     search_max_results: int = 5
     fetch_timeout_s: float = 20.0
-    fetch_max_chars: int = 8000
+    # Page text sent to the model, links already removed. 5000 link-free chars
+    # held the gold answer on as many probe pages as 8000 with links (23/26).
+    fetch_max_chars: int = 5000
 
     # MCP server connection (the Browser's tools proxy through this, not
     # in-process calls -- see mcp_backend/server.py + tools/mcp_client.py)
@@ -196,7 +198,10 @@ class Settings(BaseSettings):
 
     # Agent loop limits
     max_sub_queries: int = 4
-    max_tool_calls_per_query: int = 8
+    max_tool_calls_per_query: int = 8  # per Browser
+    # Per question, over all its Browsers (per pass). 10 = DR-Tulu's
+    # --max_tool_calls in RL and its inference default. None = no total.
+    max_tool_calls_total: int | None = Field(default=10, ge=1)
 
     # B1 token-budget guard (agents/context_budget.py): keeps every model
     # request under the served context window by shortening the oldest

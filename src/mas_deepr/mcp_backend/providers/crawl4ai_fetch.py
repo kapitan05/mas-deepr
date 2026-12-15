@@ -75,7 +75,10 @@ async def fetch(url: str, *, timeout_s: float, max_chars: int) -> str:
         cache_mode=CacheMode.BYPASS,
         page_timeout=int(timeout_s * 1000),
         markdown_generator=DefaultMarkdownGenerator(
-            content_filter=PruningContentFilter()
+            content_filter=PruningContentFilter(),
+            # Link targets were ~31% of the fetched characters and the model
+            # gets its URLs from the search tools (DR-Tulu: ignore_links=True).
+            options={"ignore_links": True, "ignore_images": True},
         ),
     )
     try:

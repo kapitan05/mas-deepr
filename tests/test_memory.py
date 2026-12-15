@@ -119,22 +119,21 @@ async def test_memory_none_and_stateless_are_byte_identical(tmp_path: Path) -> N
 
 
 @pytest.mark.asyncio
-async def test_manager_direct_fast_path_skips_browser_and_synthesizer(
+async def test_manager_cannot_answer_directly(
     tmp_path: Path,
 ) -> None:
     pipeline = _pipeline(
         tmp_path,
         manager=["DIRECT: 42"],
-        browser=[],
-        synthesizer=[],
+        browser=["finding"],
+        synthesizer=["FINAL ANSWER: 42"],
     )
     result = await run_pipeline(pipeline, "what is 6*7?", question_id="q1")
 
-    assert result.final_answer == "42"
-    assert result.sub_questions == []
+    # No fast path: the reply is treated as a plan, so research always runs.
+    assert result.final_answer == "FINAL ANSWER: 42"
     telemetry = read_telemetry(tmp_path / "telemetry.jsonl")
-    assert telemetry.height == 1
-    assert telemetry["role"][0] == "manager"
+    assert telemetry["role"].to_list() == ["manager", "browser", "synthesizer"]
 
 
 @pytest.mark.asyncio

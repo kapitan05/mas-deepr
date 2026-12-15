@@ -42,6 +42,7 @@ from mas_deepr.agents.parsing import (
 from mas_deepr.agents.tool_call_guard import (
     ToolCallGuardMiddleware,
     ToolGuardStats,
+    current_tool_allowance,
     current_tool_guard_stats,
 )
 from mas_deepr.config import ModelSpec, Settings
@@ -76,8 +77,6 @@ from mas_deepr.tools import (
 from mas_deepr.tools.tool_telemetry import current_question_id
 
 logger = logging.getLogger(__name__)
-
-_DIRECT_PREFIX = "DIRECT:"
 
 
 @dataclass
@@ -115,6 +114,9 @@ class ResearchPipeline:
     # directly) skips the finding/prefix caps in run_pipeline entirely --
     # byte-identical to the pre-B1 pipeline.
     context_budget: ContextBudget | None = None
+    # Tool calls one question may spend across all Browsers of a pass
+    # (Settings.max_tool_calls_total); None = only the per-Browser limit.
+    max_tool_calls_total: int | None = None
     # Explicit sampling options sent on every agent call (see
     # Settings.llm_temperature). Empty = server defaults.
     sampling: dict[str, float | int] = field(default_factory=dict)
@@ -386,6 +388,7 @@ def build_pipeline(
         mcp_client=mcp_client,
         browser_recovery=browser_recovery,
         context_budget=context_budget,
+        max_tool_calls_total=settings.max_tool_calls_total,
         sampling=sampling_options(settings),
     )
 
@@ -673,6 +676,25 @@ def _finding_cap_chars(budget: ContextBudget, question: str, n_findings: int) ->
     return tokens_to_chars(max(0, min(budget.finding_max_tokens, per_finding)))
 
 
+def _tool_allowance(remaining: int | None, browsers_left: int, per_browser: int) -> int:
+    """Tool calls the next Browser may make: an even share of what is left of
+    the question's budget (unused calls roll over), at most ``per_browser``
+    and at least 1 -- a Browser with no search could only answer from memory.
+    """
+    if remaining is None:
+        return per_browser
+    share = -(-remaining // max(browsers_left, 1))  # ceil
+    return max(1, min(per_browser, share))
+
+
+def _count_tool_calls(turn: AgentTurn) -> int:
+    return sum(
+        getattr(c, "type", None) == "function_call"
+        for m in turn.messages
+        for c in getattr(m, "contents", None) or []
+    )
+
+
 @traced(
     "question",
     kind="agent",
@@ -792,17 +814,6 @@ async def run_pipeline(
                 result.role_turns.append(("manager", manager_turn))
                 manager_out = manager_turn.text
 
-                if manager_out.strip().startswith(_DIRECT_PREFIX):
-                    logger.info(
-                        "manager DIRECT fast-path question_id=%s pass=%d",
-                        question_id,
-                        pass_index,
-                    )
-                    result.final_answer = manager_out.strip()[
-                        len(_DIRECT_PREFIX) :
-                    ].strip()
-                    return result
-
                 sub_questions = parse_sub_questions(
                     manager_out, max_sub_queries=max_sub_queries
                 )
@@ -824,21 +835,29 @@ async def run_pipeline(
                     branch_prefix: str,
                     sink: PipelineResult,
                     pass_idx: int,
+                    allowance: int,
                 ) -> tuple[AgentTurn, str]:
                     browser_prompt = (
                         f"{branch_prefix}\n\n{sub_q}" if branch_prefix else sub_q
                     )
-                    browser_turn = await _run_agent(
-                        pipeline,
-                        pipeline.browser,
-                        browser_prompt,
-                        role="browser",
-                        question_id=question_id,
-                        max_function_calls=max_tool_calls_per_query,
-                        memory_strategy=strategy.name,
-                        pass_index=pass_idx,
-                        capture_logprobs=capture_logprobs,
-                    )
+                    # Per-run limit, read by ToolCallGuardMiddleware. The
+                    # client's max_function_calls is shared by concurrent
+                    # questions, so it can only hold the constant ceiling.
+                    allowance_token = current_tool_allowance.set(allowance)
+                    try:
+                        browser_turn = await _run_agent(
+                            pipeline,
+                            pipeline.browser,
+                            browser_prompt,
+                            role="browser",
+                            question_id=question_id,
+                            max_function_calls=max_tool_calls_per_query,
+                            memory_strategy=strategy.name,
+                            pass_index=pass_idx,
+                            capture_logprobs=capture_logprobs,
+                        )
+                    finally:
+                        current_tool_allowance.reset(allowance_token)
                     sink.role_turns.append(("browser", browser_turn))
                     raw_finding = browser_turn.text
                     if has_leaked_tool_call(raw_finding):
@@ -891,21 +910,31 @@ async def run_pipeline(
                     )
                     return _cap_prefix(branch_prefix, budget, stats)
 
+                remaining = pipeline.max_tool_calls_total
+                n_browsers = len(sub_questions)
                 if parallel_browsers and strategy.name == "stateless":
                     # Stateless Browsers never see each other's findings, so
                     # they can run at once. Each writes its turns into its
                     # own sink, merged in sub-question order, so role_turns
                     # and findings stay deterministic.
                     prefixes = [await _prefix(sq) for sq in sub_questions]
+                    allowances: list[int] = []
+                    for i in range(n_browsers):
+                        allowance = _tool_allowance(
+                            remaining, n_browsers - i, max_tool_calls_per_query
+                        )
+                        allowances.append(allowance)
+                        if remaining is not None:
+                            remaining = max(0, remaining - allowance)
                     sinks = [
                         PipelineResult(question_id=question_id, question=question)
                         for _ in sub_questions
                     ]
                     outs = await asyncio.gather(
                         *(
-                            _browse(sq, pre, sink, pass_index)
-                            for sq, pre, sink in zip(
-                                sub_questions, prefixes, sinks, strict=True
+                            _browse(sq, pre, sink, pass_index, allowance)
+                            for sq, pre, sink, allowance in zip(
+                                sub_questions, prefixes, sinks, allowances, strict=True
                             )
                         )
                     )
@@ -919,10 +948,18 @@ async def run_pipeline(
                 else:
                     # Sequential: folding strategies feed earlier findings
                     # into later Browsers (prepare_branch after fold_branch).
-                    for sub_q in sub_questions:
+                    for i, sub_q in enumerate(sub_questions):
                         turn, raw = await _browse(
-                            sub_q, await _prefix(sub_q), result, pass_index
+                            sub_q,
+                            await _prefix(sub_q),
+                            result,
+                            pass_index,
+                            _tool_allowance(
+                                remaining, n_browsers - i, max_tool_calls_per_query
+                            ),
                         )
+                        if remaining is not None:
+                            remaining = max(0, remaining - _count_tool_calls(turn))
                         await _collect(
                             sub_q, turn, raw, finding_cap_chars, pass_findings
                         )

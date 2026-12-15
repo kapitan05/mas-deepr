@@ -128,7 +128,7 @@ def build_server(settings: Settings) -> FastMCP:
     @mcp.tool
     async def fetch_page(
         url: Annotated[str, "The absolute URL to fetch."],
-        max_chars: Annotated[int, "Truncate extracted text to this many chars."] = 8000,
+        max_chars: Annotated[int, "Truncate extracted text to this many chars."] = 5000,
         timeout_s: Annotated[float, "Per-page timeout in seconds."] = 20.0,
     ) -> str:
         """Fetch a web page (Crawl4AI) and return cleaned main-text content."""
