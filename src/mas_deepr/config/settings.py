@@ -161,10 +161,10 @@ class Settings(BaseSettings):
     #     that actually matters (multi-engine, deprioritize Google).
     pubmed_rate_per_sec: float = 2.0
     semantic_scholar_rate_per_sec: float = 0.9
-    # semantic_scholar_search falls back to OpenAlex (free, no key; same
-    # output) after this many failed S2 attempts. "none" = S2 only.
+    # semantic_scholar_search returns S2 full-text passages; after this many
+    # failed S2 attempts, OpenAlex abstracts (free, no key). "none" = S2 only.
     semantic_scholar_fallback: str = "openalex"
-    semantic_scholar_attempts: int = 2
+    semantic_scholar_attempts: int = 4
     openalex_api_key: str = Field(default="", validation_alias="OPENALEX_API_KEY")
     searxng_rate_per_min: float = 20.0
     # Wikipedia's REST API is a sanctioned, non-adversarial service (not

@@ -11,7 +11,15 @@ import respx
 from mas_deepr.mcp_backend.providers import semantic_scholar
 from mas_deepr.mcp_backend.rate_limit import rate_limited, semantic_scholar_limit
 
-_OK = {"data": [{"title": "T", "url": "u", "abstract": "a"}]}
+_OK = {
+    "data": [
+        {"snippet": {"text": "T", "snippetKind": "title"}, "paper": {"title": "T"}},
+        {
+            "snippet": {"text": "a", "snippetKind": "body", "section": "Methods"},
+            "paper": {"title": "T", "corpusId": "7"},
+        },
+    ]
+}
 
 
 @pytest.fixture(autouse=True)
@@ -36,7 +44,13 @@ async def test_429_is_retried_with_retry_after(_no_sleep: list[float]) -> None:
         ]
     )
     hits = await semantic_scholar.search("q", max_results=5, api_key=None)
-    assert hits == [{"title": "T", "url": "u", "snippet": "a"}]
+    assert hits == [
+        {
+            "title": "T",
+            "url": "https://api.semanticscholar.org/CorpusID:7",
+            "snippet": "[Methods] a",
+        }
+    ]
     assert route.call_count == 3
     assert _no_sleep[0] == 3.0
     assert 0 < _no_sleep[1] <= 30
