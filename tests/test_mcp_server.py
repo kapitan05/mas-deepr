@@ -40,11 +40,13 @@ async def test_unknown_tool_call_is_not_a_crash(mcp_test_client: Client) -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("old_kind", ["fetch", "fetch_v2"])
 async def test_fetch_page_ignores_rows_cached_by_the_old_fetch_kind(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, old_kind: str
 ) -> None:
-    """#6: rows cached under kind "fetch" hold raw-markdown boilerplate; the
-    fixed fetch must use a new kind so those are never served again."""
+    """Rows under "fetch" hold raw-markdown boilerplate (#6) and rows under
+    "fetch_v2" still hold link URLs, truncated before stripping -- the
+    current fetch must use a new kind so neither is served again."""
     from mas_deepr.config import Settings
     from mas_deepr.mcp_backend import build_server
     from mas_deepr.mcp_backend.providers import crawl4ai_fetch
@@ -56,8 +58,8 @@ async def test_fetch_page_ignores_rows_cached_by_the_old_fetch_kind(
     monkeypatch.setattr(crawl4ai_fetch, "fetch", fake_fetch)
     db = tmp_path / "cache.sqlite3"
     cache = WebCache(db)
-    old_key = cache.make_key("fetch", url="http://x", timeout_s=20.0, max_chars=8000)
-    cache.set(old_key, "fetch", {"value": "OLD BOILERPLATE"})
+    old_key = cache.make_key(old_kind, url="http://x", timeout_s=20.0, max_chars=8000)
+    cache.set(old_key, old_kind, {"value": "OLD BOILERPLATE"})
 
     settings = Settings(
         data_dir=tmp_path / "data",
@@ -68,3 +70,12 @@ async def test_fetch_page_ignores_rows_cached_by_the_old_fetch_kind(
     async with Client(build_server(settings)) as client:
         result = await client.call_tool("fetch_page", {"url": "http://x"})
     assert result.data == "fresh article body"
+
+
+def test_clean_up_drops_every_stale_fetch_kind() -> None:
+    from mas_deepr.mcp_backend.server import FETCH_CACHE_KIND, STALE_FETCH_KINDS
+
+    assert FETCH_CACHE_KIND == "fetch_v3"
+    assert STALE_FETCH_KINDS == ("fetch", "fetch_v2")
+    script = Path(__file__).resolve().parents[1] / "scripts" / "clean_mcp_cache.py"
+    assert "drop_kinds=STALE_FETCH_KINDS if args.drop_old_fetch" in script.read_text()

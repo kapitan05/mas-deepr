@@ -33,10 +33,12 @@ def should_cache(result: Any) -> bool:
     """Whether a provider result is worth keeping forever (#9).
 
     Not cached: ``"[fetch_failed..."`` strings (transient failures used to
-    become permanent) and empty lists (an empty search is often a provider
-    hiccup or rate limit, and caching it pins the miss). Everything else is
-    cached exactly as before."""
-    if isinstance(result, str) and result.startswith(_FAILURE_PREFIXES):
+    become permanent), whitespace-only strings (blank pages) and empty lists
+    (an empty search is often a provider hiccup or rate limit, and caching
+    it pins the miss). Everything else is cached exactly as before."""
+    if isinstance(result, str) and (
+        result.startswith(_FAILURE_PREFIXES) or not result.strip()
+    ):
         return False
     return not (isinstance(result, list) and not result)
 

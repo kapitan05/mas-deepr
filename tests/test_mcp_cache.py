@@ -121,3 +121,12 @@ def test_purge_counts_then_deletes_failures_empty_lists_and_old_fetch(
 
     purge_uncacheable_rows(db, drop_kinds=("fetch",), apply=True)
     assert {k for k in rows if cache.get(k) is not None} == {"b", "d"}
+
+
+def test_whitespace_only_result_is_not_cached() -> None:
+    """A blank page that slipped through as "\n\n" used to be cached as a
+    success; the clean-up must also find such rows."""
+    from mas_deepr.mcp_backend.cache import should_cache
+
+    assert should_cache("\n \n") is False
+    assert should_cache("text") is True

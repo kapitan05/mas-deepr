@@ -3,9 +3,10 @@
 Before ``mcp_backend/cache.py::should_cache`` existed, every provider
 result was cached forever -- including transient ``"[fetch_failed: ...]"``
 markers and empty search lists -- so a one-off browser crash or rate limit
-became a permanent miss. This deletes those rows. ``--drop-old-fetch`` also
-deletes every row of the pre-#6 ``"fetch"`` kind (raw-markdown boilerplate,
-no longer read since the server switched to ``"fetch_v2"``).
+became a permanent miss. This deletes those rows, and blank (whitespace-only)
+results. ``--drop-old-fetch`` also deletes every row of the old fetch kinds
+the server no longer reads (``mcp_backend/server.py::STALE_FETCH_KINDS``):
+``"fetch"`` (raw-markdown boilerplate) and ``"fetch_v2"`` (link URLs kept).
 
 Dry run by default: prints counts per kind and deletes nothing. Run it on
 the VM's cache, and on a pulled copy of the R2 one if that is synced back.
@@ -22,6 +23,7 @@ from pathlib import Path
 
 from mas_deepr.config import get_settings
 from mas_deepr.mcp_backend.cache import purge_uncacheable_rows
+from mas_deepr.mcp_backend.server import STALE_FETCH_KINDS
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -32,7 +34,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--drop-old-fetch",
         action="store_true",
-        help='Also delete every row of the old "fetch" kind',
+        help='Also delete every row of the old fetch kinds ("fetch", "fetch_v2")',
     )
     parser.add_argument(
         "--apply", action="store_true", help="Actually delete (default: dry run)"
@@ -43,7 +45,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"no cache at {db}")
         return 1
     counts = purge_uncacheable_rows(
-        db, drop_kinds=("fetch",) if args.drop_old_fetch else (), apply=args.apply
+        db,
+        drop_kinds=STALE_FETCH_KINDS if args.drop_old_fetch else (),
+        apply=args.apply,
     )
     for name, n in sorted(counts.items()):
         print(f"{name:32s} {n}")
