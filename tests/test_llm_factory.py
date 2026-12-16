@@ -110,7 +110,9 @@ def test_self_hosted_client_has_timeout_and_retries(settings: Settings) -> None:
     api.inference.wandb.ai) used to block an entire eval run forever since
     no client-side timeout existed at all."""
     client = build_chat_client(get_model("qwen3-8b"), settings)
-    assert _read_timeout(client) == settings.llm_request_timeout_s
+    # Self-hosted vLLM: the cap-sized slm_request_timeout_s (item 8d), not
+    # the hosted-API llm_request_timeout_s.
+    assert _read_timeout(client) == settings.slm_request_timeout_s
     assert client.client.max_retries == settings.llm_max_retries
 
 

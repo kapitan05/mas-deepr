@@ -235,10 +235,15 @@ async def test_error_records_keep_latency_and_consistent_denominators(
         graded, milestone="baseline", model_key="m", benchmark="frames"
     ).to_dicts()[0]
     assert row["n"] == 2 and row["n_ok"] == 1 and row["n_errors"] == 1
-    assert row["score_mean"] == pytest.approx(1.0)
-    assert row["score_mean_all"] == pytest.approx(0.5)
-    assert row["latency_s_mean"] == pytest.approx(10.0)
-    assert row["cost_usd_mean"] == pytest.approx(0.10)
+    # A generation crash is a *model* error (evals/summary.py, #13): scored 0
+    # and counted in the main number; score_mean_ok excludes it.
+    assert err_rec.error_kind == "model"
+    assert row["n_errors_model"] == 1 and row["n_errors_infra"] == 0
+    assert row["score_mean"] == row["score_mean_all"] == pytest.approx(0.5)
+    assert row["score_mean_ok"] == pytest.approx(1.0)
+    # Latency/cost means over the same rows as score_mean_all.
+    assert row["latency_s_mean"] == pytest.approx((10.0 + 0.5) / 2)
+    assert row["cost_usd_mean"] == pytest.approx((0.10 + 0.02) / 2)
     assert row["cost_usd_total"] == pytest.approx(0.12)
 
 

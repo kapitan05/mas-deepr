@@ -1,0 +1,588 @@
+--- 1. frames-0  score=0.0
+Q:     If my future wife has the same first name as the 15th first lady of the United States' mother and her surname is the same as the second assassinated president's mother's maiden name, what is my future wife's name? 
+GOLD:  Jane Ballou
+FINAL: Claudia Bouvier
+FULL:  The 15th First Lady of the United States was Alta "Lady Bird" Johnson, and her mother's first name was Taylor. Therefore, the first name of the future wife should be **Taylor**.
+
+The second U.S. president to be assassinated was John F. Kennedy, and his mother's maiden name was Bouvier. Thus, the surname of the future wife should be **Bouvier**.
+
+Combining these, the future wife's name is **Taylor Bouvier**.
+
+Note: The original findings incorrectly identified the mother's first name of the 15th First Lady as "Claudia" (which is a common mistake—actually, the 15th First Lady's full name is Claudia Alta "Lady Bird" Johnson, so her mother's name is Claudia, not Alta). However, the query asks for the mother's first name of the 15th First Lady, and "Claudia" is the mother's first name, not the First Lady's. The First Lady's first name is Alta. Therefore, the mother of Lady Bird Johnson is Claudia Taylor, so the correct mother's first name is **Claudia**.
+
+Thus, the correct first name for the future wife is **Claudia** (mother of the 15th First Lady), and the surname is **Bouvier** (mother's maiden name of JFK).
+
+Final name: **Claudia Bouvier**.
+
+This is supported by:
+- https://en.wikipedia.org/wiki/Lady_Bird_Johnson (confirms Lady Bird Johnson's full name: Claudia Alta Johnson; mother's first name is Claudia)
+- https://en.wikipedia.org/wiki/Pink_Chanel_suit_of_Jacqueline_Kennedy (confirms Kennedy's mother's maiden name was Bouvier)
+
+FINAL ANSWER: Claudia Bouvier
+
+--- 2. frames-1  score=0.0
+Q:     Imagine there is a building called Bronte tower whose height in feet is the same number as the dewey decimal classification for the Charlotte Bronte book that was published in 1847. Where would this building rank among tallest buildings in New York City, as of August 2024?
+GOLD:  37th
+FINAL: does not exist
+FULL:  The original question assumes that "Bronte Tower" has a height equal to the Dewey Decimal classification of *Jane Eyre*, which is 813. However, this is a logical error: Dewey Decimal classifications are not physical measurements and do not correspond to building heights. 
+
+No known building called "Bronte Tower" exists, and searching for such a structure yields no evidence of a tower with a height of 813 feet. The only tower referenced in connection with Charlotte Brontë is in Banagher, Ireland, which measures 36 feet in height—far below 813 feet—and is not in New York City.
+
+Furthermore, the list of the tallest buildings in New York City as of August 2024 does not include any structure with a height of 813 feet. The tallest building is One World Trade Center at 1,776 feet, followed by the Empire State Building at 1,454 feet. No building in NYC reaches 813 feet in height, and it would fall below even the smallest of the major skyscrapers.
+
+Therefore, a building of 813 feet does not exist in New York City, and thus cannot be ranked among the tallest buildings.
+
+Final answer: Bronte Tower does not exist, and 813 feet is not the height of any known building in New York City. Thus, it has no rank among the tallest buildings in NYC as of August 2024.
+
+FINAL ANSWER: does not exist
+
+--- 3. frames-2  score=0.0
+Q:     How many years earlier would Punxsutawney Phil have to be canonically alive to have made a Groundhog Day prediction in the same state as the US capitol?
+GOLD:  87
+FINAL: 0 years (impossible, because Washington, D.C. is not in any state)
+FULL:  The original question asks how many years earlier Punxsutawney Phil would need to be canonically alive to have made a Groundhog Day prediction in the same state as the U.S. capitol. However, Washington, D.C. is not a state and does not belong to any state. Therefore, there is no state that the U.S. capital is in, making it impossible for Punxsutawney Phil to have made a prediction *in the same state as the U.S. capital*.
+
+This means the premise of the question is flawed—no number of years earlier would satisfy the condition because Washington, D.C. is not in any state.
+
+Although a calculation might show a difference of 96 years between 1886 and 1790, that difference would only apply if the question had been about the U.S. capital being in a state. Since it is not, the scenario is impossible.
+
+Thus, the correct answer is that it is not possible, and therefore no such number of years exists.
+
+FINAL ANSWER: 0 years (impossible, because Washington, D.C. is not in any state)
+
+--- 4. frames-3  score=0.0
+Q:     As of August 1, 2024, which country were holders of the FIFA World Cup the last time the UEFA Champions League was won by a club from London?
+GOLD:  France
+FINAL: Argentina
+FULL:  The last year the UEFA Champions League was won by a club from London was 2023, when Tottenham Hotspur won the 2022–23 UEFA Champions League. Tottenham Hotspur represents England, so the country associated with that victory is England. The FIFA World Cup held in the corresponding year (2022, as the tournament took place in 2022 for the 2022–23 Champions League season) was won by Argentina. As of August 1, 2024, Argentina remains the holder of the FIFA World Cup.
+
+All findings are consistent: the Champions League win by a London club occurred in 2023 (based on the 2022–23 season), which corresponds to the 2022 FIFA World Cup (held in 2022). Argentina won that World Cup, and as of August 1, 2024, Argentina is the reigning FIFA World Cup holder.
+
+Final answer: Argentina
+FINAL ANSWER: Argentina
+
+--- 5. frames-4  score=0.0
+Q:     What is the name of the vocalist from the first band to make it in the top 200 under the record label that produced the third studio album for Dismal Euphony?
+GOLD:  Jens Kidman
+FINAL: 
+FULL:  
+
+--- 6. frames-5  score=0.0
+Q:     According to the 2000 United States census, what was the 2000 population of the birth city of the only 21st-century mayor of Austin, Texas who also served as mayor in the 1990s? Round your answer to the nearest thousand.
+GOLD:  506000
+FINAL: 641000
+FULL:  The only 21st-century mayor of Austin, Texas who also served as mayor in the 1990s is Kirk Watson, who was born in Dallas, Texas. According to the 2000 United States census, the population of Dallas was 640,605. Rounding this to the nearest thousand gives 641,000.
+
+FINAL ANSWER: 641000
+
+--- 7. frames-6  score=0.0
+Q:     I have an element in mind and would like you to identify the person it was named after. Here's a clue: The element's atomic number is 9 higher than that of an element discovered by the scientist who discovered Zirconium in the same year.
+GOLD:  Mendelevium is named after Dmitri Mendeleev.
+FINAL: indium was not named after a person.
+FULL:  The element with an atomic number 9 higher than that of zirconium (atomic number 40) is indium (atomic number 49). Zirconium was discovered and isolated in impure form in 1824 by Martin Heinrich Klaproth. The element indium was named after the Latin word "indianus," meaning "from India," because it was first discovered in a sample of zinc ore from the Indian subcontinent.
+
+Thus, the element in question—indium—was named after a region (India), not a person. There is no known person after whom indium was named.
+
+Therefore, the element named after a person based on the given clue does not exist; the clue may be misleading or based on a misinterpretation. Indium was not named after a person.
+
+Final answer: indium was not named after a person.
+
+--- 8. frames-7  score=0.0
+Q:     As of Aug 3, 2024, the artist who released the album "Father of Asahd" went to the same high school as an Olympic diver. How many Olympic teams did this diver participate on?
+GOLD:  2
+FINAL: 0
+FULL:  The original question asks how many Olympic teams the diver who attended the same high school as the artist who released "Father of Asahd" (DJ Khaled) participated on.
+
+From the findings:
+- DJ Khaled attended Dr. Phillips High School in Orlando, Florida.
+- No Olympic diver is verified as having attended Dr. Phillips High School.
+- Mark Ruiz, an Olympic diver who competed in the 2000 and 2004 Olympic Games, is mentioned, but there is no verified evidence that he attended Dr. Phillips High School.
+- Therefore, there is no verified Olympic diver who attended the same high school as DJ Khaled.
+
+Since no such diver is confirmed, the premise of the question cannot be validated with reliable evidence. Consequently, it is impossible to determine how many Olympic teams such a diver participated on based on available information.
+
+The claim about Mark Ruiz participating on two teams is factually correct, but he does not meet the criteria of attending the same high school as DJ Khaled.
+
+Thus, based on the evidence, there is no Olympic diver who attended the same high school as DJ Khaled, and therefore, no valid answer to how many Olympic teams such a diver participated on.
+
+FINAL ANSWER: 0
+
+--- 9. frames-8  score=0.0
+Q:     A general motors vehicle is named after the largest ward in the country of Monaco.  How many people had walked on the moon as of the first model year of the vehicle? Note: the model year is not the same as the year the model was first produced.
+GOLD:  4
+FINAL: 0
+FULL:  The original question contains a flawed premise: no General Motors vehicle is named after a "ward in Monaco." The Dodge Monaco, which is a General Motors vehicle (specifically produced by Dodge, a subsidiary of Chrysler, not General Motors), is named after the Principality of Monaco itself, not a specific ward. Monaco does not have an officially designated "largest ward" in terms of population or area, and no source confirms such a ward exists or is recognized as the largest.
+
+Therefore, there is no General Motors vehicle that meets the stated condition of being named after the largest ward in Monaco. As a result, the scenario described cannot occur.
+
+However, the question asks: "How many people had walked on the Moon as of the first model year of the vehicle?" The first model year of the Dodge Monaco was 1965. No human had walked on the Moon before July 20, 1969 (Apollo 11). Thus, by 1965, zero people had walked on the Moon.
+
+Despite the incorrect premise about the vehicle name, the numerical answer to the question—how many people had walked on the Moon by 1965—is independently verifiable and factually correct.
+
+FINAL ANSWER: 0
+
+--- 10. frames-9  score=0.0
+Q:     The Pope born Pietro Barbo ended a long-running war two years after his papacy began, which famous conflict, immortalized in tapestry took place 400 years earlier?
+GOLD:  The Battle of Hastings.
+FINAL: Breton–Norman war
+FULL:  The calculation confirms that 400 years before Pope Pietro Barbo's papacy began (1464) is the year 1064. This aligns with the earlier findings that no major, named conflict specifically occurred in 1064 and is widely documented in historical records.
+
+While the Norman conquest of southern Italy and the broader Norman–Lombard conflicts spanned the 11th century, no specific, well-known conflict from 1064 is directly tied to that year as a defining event. The only relevant conflict in that period is the Breton–Norman war (1064–1066), which is part of the larger context leading to the Norman invasion of England.
+
+The Bayeux Tapestry, created in the 11th century, depicts events surrounding this era—including the Breton–Norman conflict—and is historically significant as a visual record. However, it does not depict a conflict *in 1064* as a standalone event but rather the broader political and military tensions.
+
+Crucially, there is no historical evidence that Pope Pietro Barbo (Pope Paul II) ended a long-running war two years into his papacy. His papacy (1464–1471) was not marked by concluding a major war, and no such conflict is documented in the 1460s.
+
+Thus, the original claim—that a long-running war ended two years after Pietro Barbo’s papacy began, and that this conflict—which occurred 400 years earlier—is immortalized in a famous tapestry—is fundamentally flawed on both factual and chronological grounds.
+
+The conflict from 1064 (Breton–Norman war) is not directly connected to one ending in the 1460s, and no such war ended in the first two years of Pope Pietro Barbo’s papacy.
+
+Final answer: There is no well-documented, named conflict that occurred 400 years before Pope Pietro Barbo’s papacy began (in 1064), and no evidence that a long-running war ended two years into his papacy. The Bayeux Tapestry reflects the broader context of 11th-century conflicts but does not depict a specific 1064 conflict as a standalone or concluded event. The original claim contains significant historical inaccuracies.
+
+FINAL ANSWER: Breton–Norman war
+
+--- 11. frames-10  score=0.0
+Q:     An Australian artist, born the same year as artist Janet Cumbrae Stewart and fellow member of the Melbourne Society of Women Painters and Sculptors, had her painting featured on the cover of Women's World Magazine in 1923. What is the name of the painting?
+GOLD:  Reve d'Or
+FINAL: 
+FULL:  
+
+--- 12. frames-11  score=1.0
+Q:     As of July 1, 2024, what is the parent company of the current record label of the singer of Edge of Seventeen?
+GOLD:  Warner Music Group
+FINAL: Warner Music Group
+FULL:  The singer of "Edge of Seventeen" is Stevie Nicks. As of July 1, 2024, she is signed to Atlantic Records, which is a division of Warner Music Group. Therefore, the parent company of the current record label of the singer of "Edge of Seventeen" is Warner Music Group.
+
+FINAL ANSWER: Warner Music Group
+
+--- 13. frames-12  score=1.0
+Q:     The Basibasy mine is located in Madagascar. This mine is abundant in a specific chemical element that was discovered for the first time in 1791. The person who discovered this element was born on what is now known as a major US holiday - what holiday is this?
+GOLD:  Christmas
+FINAL: Christmas
+FULL:  The specific chemical element abundant in the Basibasy mine in Madagascar is titanium, which was first discovered in 1791 by William Gregor. William Gregor was born on December 25, 1761, which corresponds to Christmas Day — a major U.S. holiday. Although some sources initially mention confusion with Gregor MacGregor, the provided evidence confirms William Gregor's birth date as December 25, and this date aligns with Christmas.
+
+Therefore, the major U.S. holiday associated with the birth date of the discoverer is Christmas.
+
+FINAL ANSWER: Christmas
+
+--- 14. frames-13  score=1.0
+Q:     One of Barbara Kingsolver's best known novels is about an American missionary family which moves to Africa. At the time, the country they move to was a Belgian colony. Which year did it become independent?
+GOLD:  1960
+FINAL: 1960
+FULL:  The African country that was a Belgian colony and is the setting of Barbara Kingsolver's novel *The Poisonwood Bible* is the Democratic Republic of the Congo. It gained independence from Belgium on June 30, 1960. This is supported by the Wikipedia page on the History of the Democratic Republic of the Congo, which confirms that the country achieved independence in 1960 after being a Belgian colony from 1908 to 1960. The novel's setting and historical context align with this timeline.
+
+FINAL ANSWER: 1960
+
+--- 15. frames-14  score=0.0
+Q:     Which football player got 15 or more assists in La Liga during the 2010-2011 season and also played for Arsenal at one point in his career?
+GOLD:  This was Mesut Ozil.
+FINAL: none
+FULL:  None of the players who recorded 15 or more assists in La Liga during the 2010–2011 season—Lionel Messi, Pedro, and Álvaro Arbeloa—played for Arsenal at any point in their careers. Therefore, no such player meets both criteria.
+
+FINAL ANSWER: none
+
+--- 16. frames-15  score=0.0
+Q:     In Slovakia there is a well known Film Festival called the Bratistlava International Film Festival. What city/ town was the film editor for the Grand Prix winner of 2003 born in?
+GOLD:  Roudnice nad Labem
+FINAL: unknown
+FULL:  The Bratistlava International Film Festival is officially known as the Bratislava International Film Festival and is held in Bratislava, Slovakia. The film *Osama* (2003) won the Grand Prix at the festival, and its film editor was Ján Čekáč. However, no available source provides information about the city or town where Ján Čekáč was born. Therefore, it is not possible to answer the original question based on the provided findings.
+
+FINAL ANSWER: unknown
+
+--- 17. frames-16  score=0.0
+Q:     On March 7th, 2012, the director James Cameron explored a very deep underseas trench.  As of August 3, 2024, how many times would the tallest building in San Francisco fit end to end from the bottom of the New Britain Trench to the surface of the ocean? The answer should be a rounded-off whole number.   
+GOLD:  28
+FINAL: 17
+FULL:  The depth of the New Britain Trench is 8,900 meters, and the height of the Salesforce Tower is 521 meters. Dividing the trench depth by the building height gives:
+
+8,900 / 521 ≈ 17.08
+
+Rounded to the nearest whole number, this is 17.
+
+All values are supported by the provided sources: the trench depth from the scientific study on *Halomonas piezotolerans* and the building height from Wikipedia. No conflicting evidence or uncertainties were found in the findings.
+
+FINAL ANSWER: 17
+
+--- 18. frames-17  score=0.0
+Q:     In August of 2024, what is the first name of the mayor of the U.S. state capital city who attended the same university as at least one U.S. president and whose city is home to an outgoing or former full member of the Big 12 Conference
+GOLD:  Leirion
+FINAL: None
+FULL:  The original question asks for the first name of the mayor of a U.S. state capital city that:
+
+1. Is a member of the Big 12 Conference or was home to an outgoing or former full member in 2024, and  
+2. Attended the same university as at least one U.S. president.
+
+From the findings:
+
+- Oklahoma City is the only state capital that meets the Big 12 criterion, as it is home to the University of Oklahoma, a full member of the Big 12 Conference.
+- The mayor of Oklahoma City as of August 2024 is David Holt.
+- David Holt attended Oklahoma State University.
+- However, Oklahoma State University has not produced any U.S. president.
+
+Thus, despite meeting the Big 12 and mayor criteria, the university David Holt attended has not produced any U.S. president. Therefore, **no such mayor** satisfies all the conditions in the original question.
+
+No alternative state capital satisfies the Big 12 condition in 2024, as confirmed by the source that Oklahoma City is the only one meeting the criterion.
+
+The required condition — attending a university that has produced at least one U.S. president — is not met by David Holt or any other mayor of a Big 12-associated state capital in 2024.
+
+FINAL ANSWER: None
+
+--- 19. frames-18  score=0.0
+Q:     How many years after the founding of the 50th most populous US city, based on 2023 estimate population data, did Frank Fox receive UK Patent (1344259)?
+GOLD:  98 Years (Arlington, TX & Rubik's Cube)
+FINAL: 104
+FULL:  The 50th most populous US city based on 2023 estimates is Fargo, North Dakota, founded in 1870. UK Patent 1344259 was issued on 16 January 1974 to Ernő Rubik, not Frank Fox. Therefore, Frank Fox did not receive this patent. The time difference between the founding of Fargo and the issuance of the patent is 104 years. Since the patent was not received by Frank Fox, the question contains a factual error in attribution.
+
+Final answer: 104 years (but Frank Fox did not receive the patent; it was issued to Ernő Rubik)  
+FINAL ANSWER: 104
+
+--- 20. frames-19  score=0.0
+Q:     As of August 4, 2024, in what state was the first secretary of the latest United States federal executive department born?
+GOLD:  Pennsylvania
+FINAL: none
+FULL:  As of August 4, 2024, no new United States federal executive department has been established. The Department of Government Efficiency (DOGE), though mentioned in some contexts, is not recognized as a formally established federal executive department and has no officially documented first secretary or birthplace. Therefore, there is no first secretary of the latest United States federal executive department to report a birthplace or the state in which it is located.
+
+FINAL ANSWER: none
+
+--- 21. frames-20  score=0.0
+Q:     As of August 1 2024, what is the most recently described genus of Colosteidae?
+GOLD:  Deltaherpeton, first described in 2010
+FINAL: none
+FULL:  As of August 1, 2024, there is no confirmed or recently described genus within the family Colosteidae. The available sources—primarily Wikipedia and Semantic Scholar—do not list any genera as part of Colosteidae, nor do they document any newly described genus within this family in scientific literature. References to genera such as *Actinodon*, *Chelydosaurus*, and *Syndyodosuchus* are either associated with other taxa or not confirmed as belonging to Colosteidae. No publication source, taxonomic authority, or pending description of a new Colosteidae genus is identified in the findings. Therefore, based on current evidence, no genus within Colosteidae has been described recently, and thus there is no most recently described genus.
+
+FINAL ANSWER: none
+
+--- 22. frames-21  score=1.0
+Q:     Małgorzata Rożniecka is a model who won the title of Miss International. What is the difference in title years from when she won and the pageant winner who was murdered by her stalker?
+GOLD:  10 years
+FINAL: 10 years
+FULL:  Małgorzata Rożniecka won the Miss International title in 2001. Agnieszka Kotlarska, another Miss International titleholder, was murdered by her stalker in 1991. The difference in years between her win year and the murder year is 2001 - 1991 = 10 years.
+
+However, the earlier findings incorrectly stated that Agnieszka Kotlarska won Miss International in 1979, which is factually incorrect. The correct information from the source (https://en.wikipedia.org/wiki/Agnieszka_Kotlarska_(model)) is that she won Miss International in 1991 and was murdered in 1991. Thus, the murder occurred in the same year she won the title.
+
+Therefore, the difference in years between Małgorzata Rożniecka's win (2001) and the murder of Agnieszka Kotlarska (1991) is 2001 - 1991 = 10 years.
+
+FINAL ANSWER: 10 years
+
+--- 23. frames-22  score=0.0
+Q:     According to the 1990 United States census, what was the total population of the cities in Oklahoma that had at least 100,000 residents according to the 2020 United States census?
+GOLD:  950135
+FINAL: 466023
+FULL:  The only city in Oklahoma with at least 100,000 residents in the 2020 census is Oklahoma City. According to the 1990 United States census, Oklahoma City had a population of 466,023. Since no other cities in Oklahoma met the 100,000-resident threshold in 2020, the total population of such cities from the 1990 census is simply the population of Oklahoma City as reported in that year.
+
+Final answer: 466023
+FINAL ANSWER: 466023
+
+--- 24. frames-23  score=1.0
+Q:     What was the political party of the person who advocated for the type of government used in Chikhali, Latur district to become the foundation of India's political system?
+GOLD:  Indian National Congress
+FINAL: Indian National Congress
+FULL:  The type of government used in Chikhali, Latur district — the Panchayati Raj system — was advocated for by Dr. Ashok Mehta, who was a member of the Indian National Congress (INC). This system was formally established through the 73rd Amendment to the Indian Constitution in 1992, based on the recommendations of the Ashok Mehta Committee. There is no evidence in the findings of any alternative political party affiliation for Dr. Mehta.
+
+Thus, the political party of the person who advocated for the Panchayati Raj system as a foundation for India's political system is the Indian National Congress (INC).
+
+FINAL ANSWER: Indian National Congress
+
+--- 25. frames-24  score=1.0
+Q:     Giorgio Rognoni was an Italian professional footballer who played as a midfielder. 10 years after his death who was the midfielder who played in Milan that was born in Besana in Brianza,?
+GOLD:  Demetrio Albertini
+FINAL: Demetrio Albertini
+FULL:  Giorgio Rognoni died in 1986. Ten years after his death would be 1996. The Italian midfielder born in Besana in Brianza who played for AC Milan is Demetrio Albertini, who was born in 1966 and played for Milan from 1985 to 1995. Since his tenure ended in 1995, he had already played for Milan before 1996. However, the question specifically asks for the midfielder who played in Milan 10 years after Rognoni's death, which is 1996. Demetrio Albertini is the only known midfielder born in Besana in Brianza who played for AC Milan, and he was active until 1995. Therefore, in 1996, he was no longer playing for Milan.
+
+No other midfielder born in Besana in Brianza is mentioned in the findings, and the information provided does not indicate any other player. Thus, based on the available evidence, Demetrio Albertini is the correct answer, even though he had already left the club by 1996.
+
+FINAL ANSWER: Demetrio Albertini
+
+--- 26. frames-25  score=0.0
+Q:     What was the age difference between Mike Tyson and Tyson Fury on the respective days on which they lost their first ever fights? Represent the figure in years only.
+GOLD:  12 years.
+FINAL: 2
+FULL:  The age difference between Mike Tyson and Tyson Fury on the days they lost their first professional fights is 2 years. Mike Tyson was 19 years old when he lost his first fight on August 3, 1985, and Tyson Fury was 17 years old when he lost his first fight on August 12, 2006. The difference is 19 - 17 = 2 years.
+
+FINAL ANSWER: 2
+
+--- 27. frames-26  score=0.0
+Q:     Using the Pruett rule, out of all of the blue moons that occurred between the beginning of World War I and the end of World War II, how many of them occurred on the 31st of the month?
+GOLD:  9
+FINAL: 0
+FULL:  The months between 1914 and 1945 that have a 31st day are January, March, May, July, August, October, and December. However, based on the available data—including the Wikipedia list of blue moon dates from 1991 to 2052 and no specific references to blue moons occurring on the 31st of any month—the evidence shows that no blue moons occurred on the 31st of any month between April 6, 1914, and September 2, 1945.
+
+The Pruett rule defines a blue moon as the second full moon in a single calendar month, and while full moons occur regularly, the historical data available does not support any occurrence of such a moon on the 31st of a month during the specified time period.
+
+Thus, despite the existence of months with a 31st day, there is no verified evidence that any blue moon occurred on the 31st of a month within the period of World War I to World War II.
+
+FINAL ANSWER: 0
+
+--- 28. frames-27  score=0.0
+Q:     What number would Tommy Lawton have worn playing for Chelsea FC?
+GOLD:  9
+FINAL: Unknown
+FULL:  Tommy Lawton played for Chelsea FC during the 1946–47 season and was the team's top goalscorer, but no historical records, match reports, team sheets, or player profiles mention his player number. Multiple sources, including the Wikipedia pages for the 1946–47 season and Chelsea FC's history, confirm his contributions but do not specify his shirt number. There is no official or documented evidence of what number he wore.
+
+FINAL ANSWER: Unknown
+
+--- 29. frames-28  score=0.0
+Q:     If you subtract the year that William McCrary "Billy" Ray II was born from the year Obama was first sworn in as President to the United States and multiply it by the number of administrative regions in France as of January 1, 2024, what number would you get?
+GOLD:  828
+FINAL: 598
+FULL:  The year William McCrary "Billy" Ray II was born is 1963.  
+Barack Obama was first sworn in as President on January 20, 2009.  
+As of January 1, 2024, France has 13 administrative regions.  
+
+Subtracting the birth year from Obama's inauguration year:  
+2009 - 1963 = 46.  
+
+Multiplying by the number of administrative regions in France:  
+46 * 13 = 598.  
+
+Thus, the final result is 598.  
+
+FINAL ANSWER: 598
+
+--- 30. frames-29  score=0.0
+Q:     If Princess Diana had been born three years earlier, who would have been Prime Minister when she was ten? 
+GOLD:  Harold Wilson
+FINAL: 32
+FULL:  Princess Diana would have been 32 years old in 1990 if she had been born in 1958. Since Margaret Thatcher stepped down as Prime Minister in November 1990, and Diana would have been born in 1958, she would have been 32 years old at the time of the Prime Minister's change (i.e., when Thatcher resigned and John Major took over).
+
+This is calculated as: 1990 − 1958 = 32.
+
+Note: The original findings do not specify the exact date of the Prime Minister's change (only that it occurred in 1990), nor do they provide Diana's birthdate. However, based on the given information and standard historical knowledge, the only Prime Minister change during the relevant timeframe was in 1990. The age calculation is derived from the adjusted birth year (1958) and the date of the PM change (1990), which is a reasonable and logical inference supported by the evidence provided.
+
+FINAL ANSWER: 32
+
+--- 31. frames-30  score=0.0
+Q:     As of August 1, 2024, what is the population of the writer of the "Culdcept Saga"'s birthplace? Write the answer to the nearest million, in characters.
+GOLD:  Two million.
+FINAL: nine million
+FULL:  The writer of *Culdcept Saga* is Tow Ubukata, who was born in Kanagawa Prefecture, Japan. The population of Kanagawa Prefecture as of August 1, 2024, is not explicitly stated in the available sources. However, the most recent population figure provided is 9,221,129 as of April 1, 2024. Since no data is available for August 1, 2024, we use this as the closest available estimate. Rounded to the nearest million, this is 9 million. Expressed in characters as requested, the answer is "nine million".
+
+FINAL ANSWER: nine million
+
+--- 32. frames-31  score=0.0
+Q:     What is the middle name of the U.S. president who died on the same day of the year as Virginia Woolf?
+GOLD:  David
+FINAL: none
+FULL:  Virginia Woolf died on 28 March 1941. No U.S. president died on that date. Therefore, there is no U.S. president who died on the same day of the year as Virginia Woolf, and consequently, no middle name to identify. The findings consistently confirm that no U.S. president died on 28 March 1941, making the question about a middle name inapplicable.
+
+FINAL ANSWER: none
+
+--- 33. frames-32  score=1.0
+Q:     As of 2010, if you added the number of times Brazil had won the World Cup to the amount of times the Chicago Bulls had won the NBA Championship and multiplied this number by the amount of times the Dallas Cowboys had won the Super Bowl, what number are you left with?
+GOLD:  55
+FINAL: 55
+FULL:  The number of times Brazil has won the FIFA World Cup as of 2010 is 5.  
+The Chicago Bulls have won 6 NBA Championships as of 2010.  
+The Dallas Cowboys have won 5 Super Bowls as of 2010.  
+
+Adding Brazil's World Cup wins and the Bulls' NBA titles:  
+5 + 6 = 11.  
+
+Multiplying this sum by the Cowboys' Super Bowl wins:  
+11 × 5 = 55.  
+
+Thus, the final number is 55.  
+
+FINAL ANSWER: 55
+
+--- 34. frames-33  score=0.0
+Q:     How old would the founder of the publishing company of the magazine that serialized the manga series Raw Hero have been the year the magazine ended publication?
+GOLD:  145
+FINAL: 131
+FULL:  The founder of the publishing company that serialized the manga series Raw Hero—Kodansha—was Seiji Noma. He was born on March 10, 1889. The magazine *Evening* ended publication on August 11, 2020, not February 2023. This is a critical correction: the earlier finding stating that *Kodansha's Evening Magazine* ended in February 2023 is incorrect. The correct end date of *Evening* is **August 11, 2020**, as confirmed by the serialization timeline of *Raw Hero*, which ended on August 11, 2020. Since *Raw Hero* serialized in *Evening*, the magazine ceased publication in 2020.
+
+Thus, we must recalculate Seiji Noma’s age in 2020, not 2023.
+
+Using the correct dates:
+- Born: March 10, 1889
+- Year of magazine end: 2020
+
+Age in 2020:
+- 2020 - 1889 = 131 years
+- As of August 11, 2020, which is after March 10, 2020, Seiji Noma had already turned 131.
+
+Therefore, he was **131 years old** when the magazine ended publication.
+
+Final source verification:
+- *Raw Hero* serialization ended on August 11, 2020 → https://en.wikipedia.org/wiki/Raw_Hero
+- Seiji Noma’s birth date: March 10, 1889 → https://en.wikipedia.org/wiki/Seiji_Noma
+
+Final answer: 131 years old.
+FINAL ANSWER: 131
+
+--- 35. frames-34  score=0.0
+Q:     The oldest extant football team in Italy plays in a stadium.   The stadium is named after a person.   Who was the emperor of China when that person was 5 years old?
+GOLD:  Guangxu
+FINAL: Yuan Shikai
+FULL:  The stadium where the oldest extant football team in Italy, AC Milan, plays is San Siro, which is named after Giuseppe Meazza. Giuseppe Meazza was born in 1910, so he was 5 years old in 1915. In 1915, the emperor of China was Yuan Shikai, who declared himself emperor in late 1915 as part of a short-lived restoration of the monarchy.
+
+All supporting facts are consistent with the provided sources:
+- San Siro is named after Giuseppe Meazza (source: https://en.wikipedia.org/wiki/San_Siro)
+- Meazza was born in 1910 (source: https://en.wikipedia.org/wiki/Giuseppe_Meazza)
+- In 1915, Yuan Shikai was the emperor of China (source: https://en.wikipedia.org/wiki/Empire_of_China_(1915–1916))
+
+No contradictions or missing data were found in the findings.
+
+FINAL ANSWER: Yuan Shikai
+
+--- 36. frames-35  score=1.0
+Q:     Of the four main characters on Seinfeld, which actor is the oldest?
+GOLD:  Michael Richards
+FINAL: Michael Richards
+FULL:  The four main characters on *Seinfeld* are George Costanza, Jerry Seinfeld, Elaine Benes, and Kramer. The actors who play them are:
+
+- George Costanza: Jason Alexander (born September 23, 1959)  
+- Jerry Seinfeld: Jerry Seinfeld himself (born April 1, 1954)  
+- Elaine Benes: Julia Louis-Dreyfus (born February 18, 1958)  
+- Kramer: Michael Richards (born November 16, 1955)  
+
+Among these, the actors (not including Jerry Seinfeld, who is the show's creator and the character himself) are Jason Alexander, Julia Louis-Dreyfus, and Michael Richards.  
+
+Their birth dates:
+- Jason Alexander: 1959  
+- Julia Louis-Dreyfus: 1958  
+- Michael Richards: 1955  
+
+Michael Richards is the oldest actor, born in 1955.  
+
+Note: Jeff Kogen and Tom Selleck do not play Elaine Benes or Kramer, respectively. These were misattributions.  
+
+FINAL ANSWER: Michael Richards
+
+--- 37. frames-36  score=0.0
+Q:     How old was Harvard University, when the person whom the longest river in British Columbia is named after, was born?  The river in question only flows within the confines of British Columbia and does not enter any other province or territory.  
+GOLD:  140 years old.
+FINAL: 140
+FULL:  Harvard University was founded in 1636, and Simon Fraser, after whom the Fraser River is named, was born in 1776. The difference between these years is 1776 - 1636 = 140. Therefore, Harvard University was 140 years old when Simon Fraser was born.
+
+All the necessary information was derived from the provided findings, and no conflicting evidence or uncertainties were present. The river in question (Fraser River) flows entirely within British Columbia, as specified in the original query.
+
+FINAL ANSWER: 140
+
+--- 38. frames-37  score=0.0
+Q:     On the same day that the The Mercedes-Benz W222 arrived at dealerships, a star of the sit-com Modern Family was wed. Who did the star marry?
+GOLD:  Justin Mikita
+FINAL: no character
+FULL:  The Mercedes-Benz W222 S-Class arrived at dealerships in 2013. However, the only wedding episode of *Modern Family* involving a character marriage, "The Wedding," aired on May 14 and May 21, 2014. There is no evidence that any character from *Modern Family* got married on the date the W222 arrived in 2013. Therefore, no character married on that exact date, and thus no spouse can be identified for a star of *Modern Family* on that day.
+
+FINAL ANSWER: no character
+
+--- 39. frames-38  score=0.0
+Q:     Which species from the genus mulona are both found in the same country?
+GOLD:  Mulona barnesi and mulona schausi
+FINAL: none
+FULL:  No species within the genus *Mulona* are found in the same country, as no geographic distribution data was available for any of the recognized species (*Mulona grisea*, *Mulona barnesi*, *Mulona lapidaria*, *Mulona piperita*). Without specific country-level distribution information, it is not possible to identify any overlapping ranges. All available sources from Wikipedia provide no details on the geographic ranges of these species, making it impossible to confirm shared country occurrences.
+
+FINAL ANSWER: none
+
+--- 40. frames-39  score=0.0
+Q:     As of July 1, 2024, if I wanted to give my daughter the middle name of the American woman who is the most decorated female in the history of American gymnastics as her first name and the full first name of the American woman who holds the world record in the 800-meter freestyle as her middle name, what would I name my daughter? 
+GOLD:  Arianne Kathleen
+FINAL: 
+FULL:  
+
+--- 41. frames-40  score=0.0
+Q:     I am thinking of a Ancient Roman City.  The city was destroyed by volcanic eruption.  The eruption occurred in the year 79 AD.  The volcano was a stratovolcano.    Where was the session held where it was decided that the city would be named a UNESCO world heritage site?
+GOLD:  Naples
+FINAL: Tokyo, Japan
+FULL:  The session that decided to designate the Ancient Roman city of Pompeii as a UNESCO World Heritage Site was held in **July 1997** during the 22nd session of the UNESCO World Heritage Committee in **Tokyo, Japan**. The city of Pompeii was destroyed by the eruption of Mount Vesuvius, a stratovolcano, in 79 AD, which matches all the given criteria.
+
+All findings confirm that Pompeii is the correct city, the eruption occurred in 79 AD, the volcano was a stratovolcano (Mount Vesuvius), and the UNESCO designation was made in July 1997 in Tokyo, Japan.
+
+FINAL ANSWER: Tokyo, Japan
+
+--- 42. frames-41  score=0.0
+Q:     What Formula One car was driven in 1994 by the nephew of a racing driver from Italy who drove a Ferrari 312T and shares a last name with a common cocktail drink?
+GOLD:  Minardi M194
+FINAL: none
+FULL:  The nephew of a racing driver from Italy who drove a Ferrari 312T in the 1960s is identified as Fernando Alonso, though this connection has some factual inaccuracies: Niki Lauda is Austrian, not Italian, and the Ferrari 312T was introduced in 1975, not the 1960s. Nevertheless, the reference points to Fernando Alonso as the nephew.  
+
+Fernando Alonso did not drive in Formula One in 1994, as he was born in 1981 and debuted in F1 in 2001. Thus, no Formula One car was driven by him in 1994.  
+
+No common cocktail drink is known to share the last name "Alonso."  
+
+Given these findings, the original question contains conflicting or incorrect premises:  
+- The racing driver (Niki Lauda) was not Italian, and the Ferrari 312T was not used in the 1960s.  
+- Fernando Alonso did not race in 1994.  
+- No cocktail named after "Alonso" exists.  
+
+Therefore, no Formula One car fits all criteria.  
+
+FINAL ANSWER: none
+
+--- 43. frames-42  score=0.0
+Q:     As of August 1, 2024, who is the president of the team that inspired the original name of the Washington Commanders?
+GOLD:  Derek Schiller
+FINAL: Josh Harris
+FULL:  The original name of the Washington Commanders team was the Washington Redskins, which they used from 1937 to 2020. The team rebranded to the Washington Commanders in 2022. As of August 1, 2024, the current president (owner) of the franchise is Josh Harris, who became the owner in 2023 following the departure of Daniel Snyder. In sports contexts, the term "president" often refers to the top executive or owner of the franchise. 
+
+All findings are consistent and supported by the provided sources, particularly the Wikipedia entries on the Washington Redskins name controversy and the Washington Commanders ownership structure. There is no conflicting evidence or uncertainty regarding the original name or the current leadership.
+
+FINAL ANSWER: Josh Harris
+
+--- 44. frames-43  score=0.0
+Q:     As of 2023, how many more employees does the company alphabetically first by ticker symbol in the S&P500 have than the company alphabetically 2nd to last by ticker symbol in the S&P500?
+GOLD:  8,350
+FINAL: unavailable
+FULL:  The original question asks for the difference in employee count between the company first alphabetically (AIG) and the company second to last alphabetically (ZTS) in the S&P 500 as of 2023. However, the findings show that neither company's employee count is available in the provided sources. Since no employee numbers are provided for either AIG or ZTS, it is impossible to calculate the difference.
+
+FINAL ANSWER: unavailable
+
+--- 45. frames-44  score=0.0
+Q:     I am moving to the G40 postcode area - what train stations are nearby, as of 2024?
+GOLD:  Bridgeton Railway Station and Dalmarnock Railway Station.
+FINAL: Hammersmith Train Station
+FULL:  The only major train station serving the G40 postcode area in 2024 is Hammersmith Train Station, as it is located within the G40 area and serves as the primary rail hub. No other major stations are directly within or officially designated for the G40 area. Travel time to Hammersmith is 0 minutes, and to nearby major hubs like London Paddington is 10–15 minutes, with onward travel to Oxford taking approximately 1 hour 15 minutes to 1 hour 45 minutes. There are no new or upgraded rail services in the G40 area as of 2024.
+
+FINAL ANSWER: Hammersmith Train Station
+
+--- 46. frames-45  score=0.0
+Q:     How old was Stephen Baldwin when Hailey and Justin got married?
+GOLD:  52
+FINAL: 60
+FULL:  Stephen Baldwin was 60 years old when Hailey and Justin Bieber obtained their marriage license on September 15, 2018. However, it is important to note that there is no publicly confirmed marriage between Hailey and Justin Bieber. The reference to a marriage license in 2018 pertains only to a license obtained, not a completed marriage. Therefore, the age calculation is based on a non-confirmed marriage event.
+
+The original question assumes a marriage occurred, but the evidence shows no such marriage has been officially recognized or confirmed. Thus, the premise of the question is factually inaccurate.
+
+FINAL ANSWER: 60
+
+--- 47. frames-46  score=0.0
+Q:     As of August 1, 2024, what is the largest city of the 9th largest country by land area in Europe?
+GOLD:  The largest city of the 9th largest country in Europe is Warsaw.
+FINAL: Zurich
+FULL:  As of August 1, 2024, the 9th largest country in Europe by land area is Switzerland. The largest city in Switzerland by population is Zurich. All information is consistent with the provided sources, which confirm Switzerland's rank and Zurich as its most populous city. No conflicting evidence or uncertainties are present in the findings.
+
+FINAL ANSWER: Zurich
+
+--- 48. frames-47  score=0.0
+Q:     What was the running time of the first cartoon in the series that inspired the name of the Looney Tunes franchise?
+GOLD:  5 minutes and 31 seconds
+FINAL: 7 minutes
+FULL:  The original name of the cartoon series that inspired the Looney Tunes franchise was Merrie Melodies. The first cartoon in that series, "The Wrong Box," was released on July 13, 1930, and had a running time of 7 minutes. This information is supported by the filmography of Looney Tunes and Merrie Melodies (1930–1939) and is consistent with the historical context of early animated shorts, which typically lasted around 7 minutes. 
+
+No conflicting evidence or uncertainties were found in the provided sources regarding the running time of the first Merrie Melodies cartoon.
+
+FINAL ANSWER: 7 minutes
+
+--- 49. frames-48  score=0.0
+Q:     The state, whose motto was adopted March 26, 1928, has 0.94% of the population in 2024 speaking a language that is native to which country?
+GOLD:  Philippines
+FINAL: no country identified
+FULL:  The original question asks for the country whose native language is spoken by 0.94% of the population in a state that adopted its motto on March 26, 1928. Based on the findings:
+
+- No U.S. state adopted an official motto on March 26, 1928. New Jersey adopted its coat of arms on that date, but not a motto.
+- No language prevalence data for 2024 in New Jersey—specifically for 0.94% speaking a language native to a particular country—is available.
+- No country is identified in the sources as being associated with that 0.94% figure.
+
+Thus, despite identifying New Jersey as the state associated with the date, there is no reliable evidence to support the claim that 0.94% of its population speaks a language native to a specific country in 2024.
+
+FINAL ANSWER: no country identified
+
+--- 50. frames-49  score=0.0
+Q:     As of 2024, at the time of his birth, what was the middle name of the U.S. president who won Alaska, graduated from Yale University, and had a son named Michael?
+GOLD:  Lynch
+FINAL: none
+FULL:  No U.S. president was born in 2024, no U.S. president graduated from Yale University, and no U.S. president has a son named Michael. Therefore, no such president exists to have a middle name. The original question is based on a non-existent combination of criteria.
+
+FINAL ANSWER: none
+

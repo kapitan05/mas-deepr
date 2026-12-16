@@ -94,6 +94,79 @@ async def test_fetch_exception_does_not_raise() -> None:
     assert "fetch_failed" in text
 
 
+async def _fetch_with(
+    markdown: Any, *, max_chars: int = 1000, url: str = "http://x.com"
+) -> str:
+    result = _FakeResult(success=True)
+    result.markdown = markdown
+    with patch(
+        "mas_deepr.mcp_backend.providers.crawl4ai_fetch.AsyncWebCrawler",
+        return_value=_fake_crawler(result),
+    ):
+        return await fetch(url, timeout_s=5.0, max_chars=max_chars)
+
+
+@pytest.mark.asyncio
+async def test_fetch_prefers_pruned_fit_markdown_over_raw() -> None:
+    """#6: str(result.markdown) is the raw page -- nav/boilerplate first --
+    so the pruning filter's output was thrown away."""
+    text = await _fetch_with(_FakeMarkdown("NAV MENU boilerplate", "Article body."))
+    assert text == "Article body."
+
+
+@pytest.mark.asyncio
+async def test_fetch_falls_back_to_raw_markdown_when_fit_is_empty() -> None:
+    text = await _fetch_with(_FakeMarkdown("Raw page text.", ""))
+    assert text == "Raw page text."
+
+
+@pytest.mark.asyncio
+async def test_fetch_none_markdown_is_a_failure_marker_not_none() -> None:
+    assert await _fetch_with(None) == "[fetch_failed: empty page]"
+
+
+@pytest.mark.asyncio
+async def test_fetch_empty_markdown_is_a_failure_marker() -> None:
+    assert await _fetch_with(_FakeMarkdown("", "")) == "[fetch_failed: empty page]"
+
+
+# --- blank pages, missing Wikipedia articles ---------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blank", ["\n\n  \n", " \t "])
+async def test_blank_page_is_a_failure_marker(blank: str) -> None:
+    """53 v5 fetches (49 of them IMDb) returned whitespace, which passed the
+    old emptiness check as a successful page -- and was cached."""
+    text = await _fetch_with(_FakeMarkdown(blank, blank))
+    assert text == "[fetch_failed: empty page]"
+
+
+@pytest.mark.asyncio
+async def test_missing_wikipedia_article_says_so() -> None:
+    """123 v5 fetches went to Wikipedia URLs the model made up; the page
+    then just listed sister projects. Say plainly there is no article."""
+    page = (
+        "From Wikipedia, the free encyclopedia\nLook for **Warlocked (game)** on "
+        "one of Wikipedia's sister projects\n**Wikipedia does not have an article "
+        "with this exact name.** Please search for Warlocked (game) in Wikipedia."
+    )
+    text = await _fetch_with(
+        _FakeMarkdown(page, page), url="https://en.wikipedia.org/wiki/Warlocked_(game)"
+    )
+    assert text.startswith("[fetch_failed: no Wikipedia article at this URL")
+    assert "wikipedia_search" in text
+
+
+@pytest.mark.asyncio
+async def test_missing_article_phrase_on_other_sites_is_left_alone() -> None:
+    page = "Wikipedia does not have an article with this exact name, says this blog."
+    text = await _fetch_with(
+        _FakeMarkdown(page, page), url="https://blog.example.com/x"
+    )
+    assert text == page
+
+
 @pytest.mark.asyncio
 async def test_fetch_prefers_pruned_fit_markdown() -> None:
     md = _FakeMarkdown(raw="nav menu footer ads " * 50 + "article", fit="article")

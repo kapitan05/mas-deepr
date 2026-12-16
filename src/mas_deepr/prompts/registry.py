@@ -5,8 +5,16 @@ compile job writes optimized variants to ``templates/<role>.compiled.yaml``;
 ``load_prompt`` prefers the compiled file when ``prefer_compiled=True`` so
 switching a role between hand-written and DSPy-optimized prompts is a flag,
 not a code change.
+
+``MAS_DEEPR_COMPILED_PROMPTS_DIR`` moves the compiled files (writing *and*
+reading) to another folder, e.g. ``runs/dspy/<model>``: there is otherwise
+one compiled slot per role, so compiling for a second model would overwrite
+the first model's prompts. Relative paths are taken from the working
+directory (the project root for every script). Hand-written prompts always
+stay in ``templates/``.
 """
 
+import os
 import re
 from pathlib import Path
 from typing import Literal
@@ -15,6 +23,7 @@ import yaml
 from pydantic import BaseModel
 
 _TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
+COMPILED_PROMPTS_DIR_ENV = "MAS_DEEPR_COMPILED_PROMPTS_DIR"
 
 AnswerMode = Literal["short_form", "long_form"]
 
@@ -80,8 +89,11 @@ class PromptTemplate(BaseModel):
 
 
 def _path_for(role: str, *, compiled: bool) -> Path:
-    suffix = ".compiled.yaml" if compiled else ".yaml"
-    return _TEMPLATES_DIR / f"{role}{suffix}"
+    if not compiled:
+        return _TEMPLATES_DIR / f"{role}.yaml"
+    override = os.environ.get(COMPILED_PROMPTS_DIR_ENV)
+    folder = Path(override).expanduser() if override else _TEMPLATES_DIR
+    return folder / f"{role}.compiled.yaml"
 
 
 def has_compiled_prompt(role: str) -> bool:
@@ -136,6 +148,7 @@ def load_prompt(
 def save_compiled_prompt(role: str, instructions: str, *, version: str) -> Path:
     """Write a DSPy-compiled prompt back to the registry (used by Phase 2)."""
     path = _path_for(role, compiled=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
     template = PromptTemplate(
         role=role, version=version, source="dspy_compiled", instructions=instructions
     )

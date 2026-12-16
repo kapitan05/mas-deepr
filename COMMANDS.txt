@@ -1,0 +1,287 @@
+
+GPU VM (Linux, bash)     python = .venv-gpu/bin/python   (training, eval, queue)
+Windows laptop           python = .\.venv\Scripts\python.exe   (PowerShell; results, plots, tests)
+
+All commands are run from the mas-deepr project folder.
+Every script lists all its options with --help, e.g.:
+  .venv-gpu/bin/python scripts/train_grpo.py --help
+
+
+-------------------------------------------------------------------------------
+1. SETUP
+-------------------------------------------------------------------------------
+
+# Install / update dependencies (any machine with uv)
+uv sync --dev                    # core stack + dev tools (pytest, ruff, mypy)
+uv sync --dev --extra rl-art     # + OpenPipe ART, needed for GRPO
+uv sync --extra r2               # + Cloudflare R2 upload/download
+
+# One-time GPU VM setup (safe to rerun; skips finished steps)
+bash scripts/vm/setup_vm.sh
+#   then copy .env into the project folder and run it once more
+#   (the last step checks which keys are present)
+
+# Check the GPU
+nvidia-smi
+
+
+-------------------------------------------------------------------------------
+2. MCP TOOL SERVER  (search / fetch / Wikipedia / Semantic Scholar / PubMed)
+-------------------------------------------------------------------------------
+# Must be running before run_baseline / run_milestone_eval / train_grpo.
+# run_queue.py starts it by itself if nothing is listening yet.
+
+.venv-gpu/bin/python scripts/run_mcp_server.py
+.venv-gpu/bin/python scripts/run_mcp_server.py --port 8765 --log-level DEBUG
+.venv-gpu/bin/python scripts/run_mcp_server.py --transport stdio    # local dev/inspector
+
+# Server log when started by the queue
+tail -f runs/queue/logs/mcp_server.log
+
+
+-------------------------------------------------------------------------------
+3. FULL EXPERIMENT QUEUE (V1)  (s1 -> s2 -> s3 -> s4 -> DSPy, train + eval + upload)
+-------------------------------------------------------------------------------
+# Start it inside tmux so it survives an SSH disconnect:
+tmux new -s queue            # detach: Ctrl+B then D     reattach: tmux attach -t queue
+
+.venv-gpu/bin/python scripts/run_queue.py --dry-run          # print the plan, run nothing
+.venv-gpu/bin/python scripts/run_queue.py --smoke            # ~15 min end-to-end check (separate -smoke models)
+.venv-gpu/bin/python scripts/run_queue.py                    # real run, VM stays on afterwards
+.venv-gpu/bin/python scripts/run_queue.py --shutdown         # real run + idle watchdog + power off at the end
+
+# A fresh set of runs with new model names (qwen4b-<stage>-v5), own checkpoints,
+# W&B runs and queue state (runs/queue/state-main-v5.json); old runs untouched:
+.venv-gpu/bin/python scripts/run_queue.py --run-tag v5 --shutdown
+
+# Only some stages / no DSPy / other step count or batch size
+.venv-gpu/bin/python scripts/run_queue.py --run-tag v5 --stages s1-baseline
+.venv-gpu/bin/python scripts/run_queue.py --run-tag v5 --stages s1-baseline,s4-rubrics --no-dspy
+.venv-gpu/bin/python scripts/run_queue.py --run-tag v5 --steps 50 --batch-size 8
+.venv-gpu/bin/python scripts/run_queue.py --run-tag v5 --dspy-auto light
+
+# Resume after a crash / reboot: rerun THE SAME command. Finished jobs are skipped,
+# an interrupted training stage continues from its last checkpoint.
+.venv-gpu/bin/python scripts/run_queue.py --run-tag v5 --shutdown
+
+# Rerun jobs that failed earlier / change automatic training restarts / watchdog timeout
+.venv-gpu/bin/python scripts/run_queue.py --run-tag v5 --retry-failed
+.venv-gpu/bin/python scripts/run_queue.py --run-tag v5 --train-retries 0
+.venv-gpu/bin/python scripts/run_queue.py --run-tag v5 --shutdown --idle-minutes 90
+
+# Stage flags (each stage gets all earlier stages' flags too):
+#   s1-baseline  (none; memory folding)
+#   s2-shaping   + --penalize-turns --penalize-hallucination
+#   s3-ngu       + --never-give-up
+#   s4-rubrics   + --evolving-rubrics
+
+
+-------------------------------------------------------------------------------
+4. SINGLE GRPO TRAINING RUN  (without the queue)
+-------------------------------------------------------------------------------
+# s1-style run (what the queue runs for s1)
+.venv-gpu/bin/python scripts/train_grpo.py --model-name qwen4b-s1-test \
+    --base-model Qwen/Qwen3-4B-Instruct-2507 --backend local --memory folding \
+    --group-size 4 --seed 1 --no-prefer-compiled --batch-size 8 --num-steps 100
+
+# s4-style run (all stacked flags)
+.venv-gpu/bin/python scripts/train_grpo.py --model-name qwen4b-s4-test \
+    --base-model Qwen/Qwen3-4B-Instruct-2507 --backend local --memory folding \
+    --group-size 4 --seed 1 --no-prefer-compiled --batch-size 8 --num-steps 100 \
+    --penalize-turns --penalize-hallucination --never-give-up --evolving-rubrics
+
+# Quick 2-step smoke test
+.venv-gpu/bin/python scripts/train_grpo.py --model-name qwen4b-smoke-test \
+    --base-model Qwen/Qwen3-4B-Instruct-2507 --backend local --memory folding \
+    --batch-size 2 --num-steps 2
+
+# Resume a stopped run by hand: same --model-name, steps left, batches done
+#   (e.g. stopped after step 40 of 100)
+    ... --num-steps 60 --skip-batches 40
+
+# Training-data mix (caps rows loaded per source BEFORE the 80/20 train/val split)
+    ... --musique-limit 1500 --hotpot-limit 1500        # ~45% rubric questions
+    ... --dr-tulu-limit 500
+
+# Reward-shaping weights (defaults: turn 0.03, hallucination 0.15)
+    ... --penalize-turns --turn-penalty-weight 0.01
+    ... --penalize-hallucination --hallucination-penalty-weight 0.03
+
+# Other useful knobs
+    ... --learning-rate 5e-6          # default
+    ... --judge-model gpt-oss-20b-wandb
+    ... --ngu-max-extra-rounds 2      # with --never-give-up
+    ... --evolving-rubrics-max 5      # with --evolving-rubrics
+    ... --keep-checkpoint-every 10    # local backend: keep every N-th checkpoint + latest
+    ... --r2-sync                     # upload outputs to R2 when done
+
+
+-------------------------------------------------------------------------------
+5. EVALUATION
+-------------------------------------------------------------------------------
+# Evaluate a GRPO checkpoint on this GPU (latest step if --step is omitted)
+.venv-gpu/bin/python scripts/eval_grpo_checkpoint.py --model-name qwen4b-s1-baseline-v4 \
+    --base-model Qwen/Qwen3-4B-Instruct-2507 --backend local --memory folding
+
+# A specific intermediate checkpoint (e.g. step 50), custom output label
+.venv-gpu/bin/python scripts/eval_grpo_checkpoint.py --model-name qwen4b-s1-baseline-v4 \
+    --base-model Qwen/Qwen3-4B-Instruct-2507 --backend local --memory folding \
+    --step 50 --label qwen4b-s1-baseline-v4-folding-step50
+
+# Choose benchmarks / question counts (defaults: research_qa=100,health_bench=80,frames=50)
+    ... --benchmarks frames,research_qa,health_bench
+    ... --benchmark-limit research_qa=100,health_bench=80,frames=200
+    ... --prefer-compiled        # use DSPy-compiled prompts instead of hand-written
+    ... --no-wandb               # don't mirror to W&B
+#  -> results in runs/milestones/post-grpo/<label>/
+
+# Official milestone eval of registry models (baseline | post-dspy | post-grpo)
+.venv-gpu/bin/python scripts/run_milestone_eval.py --milestone baseline --models qwen3-8b --memory folding
+.venv-gpu/bin/python scripts/run_milestone_eval.py --milestone baseline --models qwen3-8b \
+    --benchmarks frames,research_qa --benchmark-limit frames=50,research_qa=100
+.venv-gpu/bin/python scripts/run_milestone_eval.py --milestone baseline --models qwen3-8b --smoke-limit 5
+#   (--smoke-limit = wiring check only, NOT a thesis number)
+
+# Quick dev-loop eval, any sample size, no gating (writes runs/dev-<id>/)
+.venv-gpu/bin/python scripts/run_baseline.py --model qwen3-8b --benchmark frames --limit 20 --memory folding
+.venv-gpu/bin/python scripts/run_baseline.py --model qwen3-8b --benchmark frames --limit 20 --resume
+
+
+-------------------------------------------------------------------------------
+6. WATCHING PROGRESS & LOGS
+-------------------------------------------------------------------------------
+# --- On the VM (bash) ---
+tail -f runs/queue/logs/s1-baseline_train.log          # live training output
+tail -f runs/queue/logs/s1-baseline_eval.log           # live eval output
+ls -lt runs/queue/logs/ | head                         # which job wrote most recently
+cat runs/queue/status.jsonl                            # one line per finished job (done/failed, minutes)
+cat runs/queue/state-main-v4.json                      # job states for run tag v4 (state-main.json = no tag)
+
+# Training reward per step (latest values last)
+grep -o "reward=[0-9.e-]*" runs/queue/logs/s4-rubrics_train.log | tail -20
+grep -o "reward/base=[0-9.e-]*" runs/queue/logs/s4-rubrics_train.log | tail -20
+
+# Errors / tracebacks in a log
+grep -n -i "error\|traceback" runs/queue/logs/s4-rubrics_train.log | tail -20
+
+# Saved checkpoints of a model
+ls .art/mas-deepr/models/qwen4b-s4-rubrics-v4/
+
+# GPU usage, refreshed every 2 s
+watch -n 2 nvidia-smi
+
+# --- On Windows (PowerShell) ---
+Get-Content runs\queue\logs\s1-baseline_train.log -Wait -Tail 50
+Get-Content runs\queue\status.jsonl
+Select-String -Path runs\queue\logs\s4-rubrics_train.log -Pattern "reward=[0-9.e-]*" | Select-Object -Last 20
+
+# Eval-score-vs-step chart from several eval_grpo_checkpoint runs
+#   (reads runs/milestones/post-grpo/<model-name>-step<N>/summary.parquet)
+.\.venv\Scripts\python.exe scripts\watch_grpo_progress.py --model-name qwen4b-s1-baseline-v4 qwen4b-s4-rubrics-v4
+
+# Training curves (loss, reward, grad norm) live in W&B; export a local copy:
+.\.venv\Scripts\python.exe scripts\export_grpo_training_metrics.py
+
+
+-------------------------------------------------------------------------------
+7. LOOKING AT RESULTS  (Windows PowerShell)
+-------------------------------------------------------------------------------
+# Summary table (mean score + 95% CI per benchmark) for one eval run
+@'
+import polars as pl
+print(pl.read_parquet("runs/milestones/post-grpo/qwen4b-s1-baseline-v4-folding-step100/summary.parquet"))
+'@ | .\.venv\Scripts\python.exe -
+
+# Dump all FRAMES answers of one run to a text file (change run = ... for other runs)
+@'
+import re, polars as pl
+run = "qwen4b-s1-baseline-v4-folding-step100"
+rows = pl.read_parquet(f"runs/milestones/post-grpo/{run}/frames_results.parquet").to_dicts()
+out = f"{run}_frames_answers.txt"
+with open(out, "w", encoding="utf-8") as f:
+    for i, r in enumerate(rows, 1):
+        full = r["final_answer"] or ""
+        m = re.findall(r"final answer:\s*(.+)", full, re.I)
+        final = m[-1].strip() if m else full
+        f.write(f"--- {i}. {r['question_id']}  score={r['score']}\n"
+                f"Q:     {r['question']}\nGOLD:  {r['gold_answer']}\n"
+                f"FINAL: {final}\nFULL:  {full}\n\n")
+print("wrote", out, len(rows), "answers")
+'@ | .\.venv\Scripts\python.exe -
+#   (the closing '@ must be at the very start of its line)
+#   Other benchmarks: replace frames_results with research_qa_results or health_bench_results
+
+# Train/eval duplicate check -> text file
+$env:PYTHONUTF8 = "1"
+.\.venv\Scripts\python.exe scripts\check_overlap.py | Out-File -Encoding utf8 overlap.txt
+.\.venv\Scripts\python.exe scripts\check_overlap.py --ngram 6 --jaccard 0 --show 500 | Out-File -Encoding utf8 overlap_6gram.txt
+
+
+-------------------------------------------------------------------------------
+8. PLOTS
+-------------------------------------------------------------------------------
+.\.venv\Scripts\python.exe scripts\plot_milestone.py --milestone baseline     # -> runs/milestones/baseline/plots/
+.\.venv\Scripts\python.exe scripts\plot_milestone.py --milestone post-grpo --no-wandb
+.\.venv\Scripts\python.exe scripts\plot_grpo_results.py                      # curated before/after GRPO chart
+
+
+-------------------------------------------------------------------------------
+9. MOVING RUN DATA  (Cloudflare R2; needs the r2 extra + R2 keys in .env)
+-------------------------------------------------------------------------------
+# Upload (VM): only new/changed files, never deletes
+.venv-gpu/bin/python scripts/sync_to_r2.py                    # runs/ and wandb/
+.venv-gpu/bin/python scripts/sync_to_r2.py --dry-run          # list what would upload
+.venv-gpu/bin/python scripts/sync_to_r2.py runs/milestones .art
+
+# Download (laptop): keeps local files that differ unless --overwrite
+.\.venv\Scripts\python.exe scripts\pull_from_r2.py                       # runs/ wandb/ .art/
+.\.venv\Scripts\python.exe scripts\pull_from_r2.py --dry-run
+.\.venv\Scripts\python.exe scripts\pull_from_r2.py runs/queue runs/milestones
+.\.venv\Scripts\python.exe scripts\pull_from_r2.py runs/queue --overwrite
+
+
+-------------------------------------------------------------------------------
+10. DSPY PROMPT COMPILATION
+-------------------------------------------------------------------------------
+# Against a registry model
+.venv-gpu/bin/python scripts/compile_dspy.py --model qwen3-8b --auto light
+.venv-gpu/bin/python scripts/compile_dspy.py --model qwen3-8b --auto medium --musique-limit 100 --hotpot-limit 100
+
+# Against a GRPO checkpoint served on this GPU
+.venv-gpu/bin/python scripts/compile_dspy.py --grpo-model-name qwen4b-s4-rubrics-v4 \
+    --base-model Qwen/Qwen3-4B-Instruct-2507 --backend local --auto medium
+
+# Then evaluate with the compiled prompts
+.venv-gpu/bin/python scripts/run_milestone_eval.py --milestone post-dspy --models qwen3-8b
+
+
+-------------------------------------------------------------------------------
+11. TESTS & CODE CHECKS
+-------------------------------------------------------------------------------
+uv run pytest tests/                                     # whole suite (ART tests excluded by default)
+uv run pytest tests/ -m art                              # ART tests only (own process, needs rl-art extra)
+uv run pytest tests/test_eval_runner.py                  # one test file
+uv run pytest tests/test_rollout.py -k reward            # tests whose name contains "reward"
+uv run pytest tests/ -x -q                               # stop at first failure, short output
+uv run pytest tests/ --lf                                # rerun only last failures
+uv run ruff check .                                      # lint
+uv run ruff check . --fix                                # lint + auto-fix
+uv run mypy .                                            # type check
+uv run ruff check . && uv run mypy . && uv run pytest tests/    # everything (as in README)
+
+# Without uv on Windows:
+.\.venv\Scripts\python.exe -m pytest tests/
+
+
+-------------------------------------------------------------------------------
+12. OTHER SCRIPTS
+-------------------------------------------------------------------------------
+# SFT cold start / DPO (TRL)
+.venv-gpu/bin/python scripts/train_cold_start.py --model-name Qwen/Qwen3-4B \
+    --examples examples.jsonl --output-dir runs/cold_start/run1
+.venv-gpu/bin/python scripts/train_dpo.py --model-name Qwen/Qwen3-4B \
+    --pairs pairs.jsonl --output-dir runs/dpo/run1 --beta 0.1
+
+# Test a candidate MCP provider rate limit (restart the MCP server with the new rate first)
+MAS_SEMANTIC_SCHOLAR_RATE_PER_SEC=1.2 .venv-gpu/bin/python scripts/run_mcp_server.py
+.venv-gpu/bin/python scripts/probe_rate_limit.py --tool semantic_scholar_search --num-calls 30

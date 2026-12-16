@@ -1,6 +1,7 @@
 """Runtime configuration. All secrets come from env vars / .env, never hardcoded."""
 
 from pathlib import Path
+from typing import Literal
 
 from dotenv import load_dotenv
 from pydantic import Field
@@ -74,10 +75,41 @@ class Settings(BaseSettings):
     # resilience.
     llm_request_timeout_s: float = 60.0
     llm_max_retries: int = 3
-    # Sampling for every agent call. None = server default (Qwen3 served by
-    # vLLM uses generation_config.json: temperature 0.7, top_p 0.8), which
-    # left eval runs unreproducible and undocumented. Set them explicitly
-    # for evals; never set llm_seed for GRPO groups (identical rollouts).
+    # Self-hosted (local vLLM / ART) requests: sized from the largest output
+    # cap below and measured throughput, not a fixed 60 s (item 8d) --
+    # 2,048 tokens at ~20 tokens/s under load is ~100 s; 180 s leaves room.
+    # With the caps in place a timeout means a stuck server, not a long reply.
+    slm_request_timeout_s: float = 180.0
+
+    # Per-role output caps (max_tokens) on every self-hosted agent call,
+    # training AND eval (item 8a). Without them a runaway reply ran until the
+    # 32k context filled or the request timed out, and the timed-out rollout
+    # was dropped instead of penalised. Checked against eval telemetry:
+    # normal Browser replies 250-500 tokens, Synthesizer p95 ~600-930 (max
+    # ~1,800). Hosted APIs are not capped (reasoning models count their
+    # reasoning tokens against max_completion_tokens).
+    max_tokens_manager: int = 512
+    max_tokens_browser: int = 1024
+    max_tokens_synthesizer: int = 2048
+    max_tokens_compressor: int = 1024
+
+    # Sampling profile (item 8b). "train": nothing sent -- vLLM's
+    # temperature 1.0 with no top-p/top-k, the policy's true distribution,
+    # which GRPO's sampled logprobs must match. "eval": Qwen's recommended
+    # settings for Qwen3-4B-Instruct-2507 (temperature 0.7, top-p 0.8,
+    # top-k 20), vLLM endpoints only. train_grpo.py/rollouts force "train";
+    # run_milestone_eval.py/eval_grpo_checkpoint.py also default to "train"
+    # (eval samples like training and v4) -- pass --sampling-profile eval for
+    # Qwen's settings. Base model and every arm: same profile.
+    sampling_profile: Literal["train", "eval"] = "train"
+    eval_temperature: float = 0.7
+    eval_top_p: float = 0.8
+    eval_top_k: int = 20
+    # Explicit sampling overrides for every agent call, laid over the
+    # sampling profile above (they win when set). None = not sent (the
+    # profile's values, or the server default). Set them explicitly for
+    # evals; GRPO rollouts (rl/rollout.py) pin all three to None -- a seed
+    # would make every rollout of a group identical.
     llm_temperature: float | None = None
     llm_top_p: float | None = None
     llm_seed: int | None = None

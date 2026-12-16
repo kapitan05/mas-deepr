@@ -54,6 +54,7 @@ import asyncio
 import itertools
 import os
 import random
+import warnings
 from typing import Any
 
 import art
@@ -63,6 +64,17 @@ from mas_deepr.config import PROJECT_ROOT, get_model, get_settings
 from mas_deepr.data import build_train_pool, load_dr_tulu_paper_rubrics
 from mas_deepr.evals.judge import JudgeClient
 from mas_deepr.logging_config import configure_logging
+from mas_deepr.memory import MEMORY_REGISTRY
+from mas_deepr.rl.local_backend import (
+    DEFAULT_KEEP_CHECKPOINT_EVERY,
+    LONG_CALL_WARN_FRACTION,
+    add_local_gpu_args,
+    add_local_train_args,
+    dropped_long_calls,
+    local_model_kwargs,
+    local_train_kwargs,
+    prune_checkpoints,
+)
 from mas_deepr.rl.rollout import run_rollout_group
 from mas_deepr.storage import RunSync
 from mas_deepr.telemetry import TelemetryTracker, WandbSink, wandb_enabled
@@ -131,6 +143,15 @@ async def main() -> None:
     )
     parser.add_argument("--seed", type=int, default=0, help="Batch shuffle seed.")
     parser.add_argument(
+        "--skip-batches",
+        type=int,
+        default=0,
+        help="Skip this many batches of the shuffled question order before "
+        "training -- for resuming an interrupted run (scripts/run_queue.py "
+        "passes the number of steps already trained), so a resumed run "
+        "continues with new questions instead of repeating the first ones.",
+    )
+    parser.add_argument(
         "--max-exceptions",
         type=float,
         default=20,
@@ -186,6 +207,23 @@ async def main() -> None:
         "3x --group-size rollouts per question).",
     )
     parser.add_argument(
+        "--memory",
+        choices=sorted(MEMORY_REGISTRY),
+        default="stateless",
+        help="Memory/context strategy every rollout runs under (memory/), "
+        "e.g. 'folding' -- the same strategies as run_milestone_eval.py "
+        "--memory. Evaluate the trained checkpoint with the same value.",
+    )
+    parser.add_argument(
+        "--keep-checkpoint-every",
+        type=int,
+        default=DEFAULT_KEEP_CHECKPOINT_EVERY,
+        help="local/tinker backends: keep every N-th checkpoint plus the "
+        "latest, delete the rest after each step.",
+    )
+    add_local_gpu_args(parser)
+    add_local_train_args(parser)
+    parser.add_argument(
         "--evolving-rubrics",
         action=argparse.BooleanOptionalAction,
         default=False,
@@ -213,6 +251,14 @@ async def main() -> None:
         raise SystemExit("--ngu-max-extra-rounds must be >= 0")
     if args.evolving_rubrics_max < 1:
         raise SystemExit("--evolving-rubrics-max must be >= 1")
+    if args.keep_checkpoint_every < 1:
+        raise SystemExit("--keep-checkpoint-every must be >= 1")
+    if args.skip_batches < 0:
+        raise SystemExit("--skip-batches must be >= 0")
+    try:
+        train_kwargs = local_train_kwargs(args)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
 
     configure_logging()
     settings = get_settings()
@@ -235,6 +281,7 @@ async def main() -> None:
         run_name=args.model_name,
         project=settings.wandb_project,
         base_model=args.base_model,
+        **local_model_kwargs(args),
     )
     verifiable_pool = build_train_pool(
         settings, musique_limit=args.musique_limit, hotpot_limit=args.hotpot_limit
@@ -282,13 +329,32 @@ async def main() -> None:
             "ngu_max_extra_rounds": args.ngu_max_extra_rounds,
             "evolving_rubrics": args.evolving_rubrics,
             "evolving_rubrics_max": args.evolving_rubrics_max,
+            "keep_checkpoint_every": args.keep_checkpoint_every,
+            "memory": args.memory,
+            **(
+                {
+                    "max_seq_length": args.max_seq_length,
+                    "gpu_memory_utilization": args.gpu_memory_utilization,
+                    "load_in_4bit": args.load_in_4bit,
+                    "lora_rank": args.lora_rank,
+                    "lora_alpha": args.lora_alpha,
+                    "packed_sequence_length": args.packed_sequence_length,
+                    "logprob_chunk_size": args.logprob_chunk_size,
+                }
+                if args.backend == "local"
+                else {}
+            ),
         }
     )
     backend = _make_backend(args.backend)
     await model.register(backend)
 
     tracker = TelemetryTracker(
-        settings.runs_dir / "grpo" / "telemetry.jsonl", run_id="grpo", phase="post-grpo"
+        settings.runs_dir / "grpo" / "telemetry.jsonl",
+        # Per-arm run id (#22): "grpo" for every arm made judge/rollout rows
+        # from different runs indistinguishable in the shared telemetry file.
+        run_id=args.model_name,
+        phase="post-grpo",
     )
     judge = JudgeClient(
         spec=get_model(args.judge_model), settings=settings, tracker=tracker
@@ -305,6 +371,10 @@ async def main() -> None:
         else None
     )
     pool_cycle = itertools.cycle(questions)
+    # Resume support: consume the batches an interrupted run already trained
+    # on (same seed -> same shuffled order).
+    for _ in itertools.islice(pool_cycle, args.skip_batches * batch_size):
+        pass
     all_rows: list[list[Any]] = []
 
     for step_idx in range(args.num_steps):
@@ -328,6 +398,7 @@ async def main() -> None:
                 evolving_rubrics=args.evolving_rubrics,
                 evolving_rubrics_max=args.evolving_rubrics_max,
                 evolving_rubrics_log=evolving_rubrics_log,
+                memory=args.memory,
             )
             for q in batch
         ]
@@ -361,21 +432,49 @@ async def main() -> None:
         # grad_norm/learning_rate under ART's own key names --
         # _UPSTREAM_TRAIN_METRIC_KEYS in art/serverless/backend.py maps
         # these onto "loss/*" W&B keys once actually logged.
-        train_result = await backend.train(
-            model, trajectory_groups, learning_rate=args.learning_rate
-        )
-        await model.log(metrics=train_result.metrics, step=train_result.step)
+        # ART reports model calls it leaves out of the update for being too
+        # long (--packed-sequence-length) only as warnings -- capture them
+        # to log the count, then print them as usual.
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            train_result = await backend.train(
+                model,
+                trajectory_groups,
+                learning_rate=args.learning_rate,
+                **train_kwargs,
+            )
+        for w in caught:
+            print(f"{w.category.__name__}: {w.message}", flush=True)
+        step_metrics = dict(train_result.metrics)
+        if args.backend == "local":
+            n_rollouts = sum(len(tg.trajectories) for tg in trajectory_groups)
+            calls, rollouts = dropped_long_calls(str(w.message) for w in caught)
+            share = rollouts / max(n_rollouts, 1)
+            step_metrics["train/long_calls_dropped"] = calls
+            step_metrics["train/long_call_rollouts_frac"] = share
+            if share > LONG_CALL_WARN_FRACTION:
+                print(
+                    f"WARNING: step {step_idx + 1} left {calls} long model "
+                    f"call(s) from {rollouts}/{n_rollouts} rollouts ({share:.0%}) "
+                    f"out of the update (> {LONG_CALL_WARN_FRACTION:.0%}); "
+                    f"--packed-sequence-length={args.packed_sequence_length}",
+                    flush=True,
+                )
+        await model.log(metrics=step_metrics, step=train_result.step)
         step_num = await model.get_step()
         print(
             f"[step {step_idx + 1}/{args.num_steps}] trained on "
             f"{len(trajectory_groups)} question groups -> checkpoint step "
             f"{step_num} ({args.backend} backend)."
         )
-        if args.backend == "tinker":
-            # Tinker's free storage tier stops training at 100 checkpoints
-            # and ART saves one per step; keep only the latest (and best,
-            # if a val metric is logged).
-            await model.delete_checkpoints()
+        if args.backend in ("local", "tinker"):
+            # ART saves a checkpoint every step -- on the VM's disk (local)
+            # or in Tinker's storage, whose free tier stops training at 100
+            # checkpoints. Keep every --keep-checkpoint-every-th step plus
+            # the latest, for evaluation and the thesis's learning curves.
+            await prune_checkpoints(
+                model, backend, keep_every=args.keep_checkpoint_every
+            )
 
     with WandbSink(
         project=settings.wandb_project,

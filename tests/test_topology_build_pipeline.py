@@ -130,6 +130,60 @@ def test_wikipedia_only_config_for_ban_risk_free_run(
     assert "wikipedia_search" in tool_names
 
 
+def test_pipeline_records_role_instructions_and_tool_schemas(
+    settings: Settings, tmp_path: Path
+) -> None:
+    """#8b/c: the stored trajectory needs each role's system prompt and the
+    tool schemas the model was offered -- build_pipeline keeps both per role."""
+    from datetime import date
+
+    from mas_deepr.prompts import AnswerMode, load_prompt
+    from mas_deepr.prompts.registry import with_date
+
+    settings.mcp_enabled_tools = "web_search,fetch_page"
+    settings.prompt_date = "today"
+    spec = get_model("gpt-4.1")
+    pipeline = build_pipeline(spec=spec, settings=settings, tracker=_tracker(tmp_path))
+    today = date.today().isoformat()
+    for role in ("manager", "browser"):
+        assert pipeline.role_instructions[role] == with_date(
+            load_prompt(role).instructions, today
+        )
+    synth_modes: tuple[tuple[str, AnswerMode], ...] = (
+        ("synthesizer", "short_form"),
+        ("synthesizer_long", "long_form"),
+    )
+    for key, mode in synth_modes:
+        assert pipeline.role_instructions[key] == with_date(
+            load_prompt(
+                "synthesizer", answer_mode=mode, code_exec=spec.supports_code_exec
+            ).instructions,
+            today,
+        )
+    assert (
+        pipeline.role_instructions["browser_recovery"]
+        == (pipeline.role_instructions["browser"])
+    )
+    assert pipeline.role_instructions["compressor"] == (
+        load_prompt("compressor").instructions
+    )
+
+    browser_schemas = pipeline.role_tool_schemas["browser"]
+    assert browser_schemas is not None
+    assert {s["function"]["name"] for s in browser_schemas} == {
+        "web_search",
+        "fetch_page",
+    }
+    assert all(s["type"] == "function" for s in browser_schemas)
+    synth_schemas = pipeline.role_tool_schemas["synthesizer"]
+    assert synth_schemas is not None and len(synth_schemas) == 1
+    assert pipeline.role_tool_schemas["synthesizer_long"] == synth_schemas
+    # Tool-less roles record None -- exactly what the model saw.
+    assert pipeline.role_tool_schemas["manager"] is None
+    assert pipeline.role_tool_schemas["browser_recovery"] is None
+    assert pipeline.role_tool_schemas["compressor"] is None
+
+
 def test_build_pipeline_wires_short_and_long_synthesizers(
     settings: Settings, tmp_path: Path
 ) -> None:

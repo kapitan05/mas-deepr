@@ -13,6 +13,7 @@ wherever the MCP server process runs -- a deploy-time step, not something
 import asyncio
 import logging
 import re
+from urllib.parse import urlparse
 
 from crawl4ai import AsyncWebCrawler, BrowserConfig, CacheMode, CrawlerRunConfig
 from crawl4ai.content_filter_strategy import PruningContentFilter
@@ -124,6 +125,25 @@ async def fetch(url: str, *, timeout_s: float, max_chars: int) -> str:
     if reason := _unusable_reason(text):
         logger.warning("crawl4ai_fetch unusable url=%s reason=%s", url, reason)
         return f"[fetch_failed: {reason}]"[:max_chars]
+    if _is_missing_wikipedia_article(url, text):
+        logger.info("crawl4ai_fetch no wikipedia article url=%s", url)
+        return _NO_WIKI_ARTICLE[:max_chars]
     text = text[:max_chars]
     logger.info("crawl4ai_fetch ok url=%s chars=%d", url, len(text))
     return text
+
+
+_NO_WIKI_ARTICLE = (
+    "[fetch_failed: no Wikipedia article at this URL -- use a URL from "
+    "wikipedia_search results instead of guessing one]"
+)
+
+
+def _is_missing_wikipedia_article(url: str, text: str) -> bool:
+    """Wikipedia's page for a title that doesn't exist (the model guessed
+    the URL -- 123 of v5's 1,308 Wikipedia fetches) only lists sister
+    projects; it always carries this sentence."""
+    host = urlparse(url).hostname or ""
+    return host.endswith("wikipedia.org") and (
+        "does not have an article with this exact name" in text
+    )
