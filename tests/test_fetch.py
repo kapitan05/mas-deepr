@@ -148,3 +148,53 @@ async def test_fetch_restarts_browser_after_crash() -> None:
     assert "fetch_failed" in first
     assert dead.__aexit__.await_count == 1
     assert second == "ok"
+
+
+@pytest.mark.asyncio
+async def test_fetch_drops_link_targets() -> None:
+    crawler = _fake_crawler(_FakeResult(success=True, markdown="body"))
+    with patch(
+        "mas_deepr.mcp_backend.providers.crawl4ai_fetch.AsyncWebCrawler",
+        return_value=crawler,
+    ):
+        await fetch("http://a.com", timeout_s=5.0, max_chars=100)
+
+    generator = crawler.arun.await_args.kwargs["config"].markdown_generator
+    html = "<p>" + "Runcie was born in " * 20 + '<a href="/wiki/Birkenhead">B</a></p>'
+    md = generator.generate_markdown(html, base_url="https://x.org", citations=False)
+    assert "Runcie was born" in md.raw_markdown
+    assert "/wiki/Birkenhead" not in md.raw_markdown + md.fit_markdown
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("page", "reason"),
+    [
+        ("\n", "empty page"),
+        (
+            "Checking your browser before accessing pmc.ncbi.nlm.nih.gov ...\n"
+            "Click here if you are not automatically redirected after 5 seconds.",
+            "blocked by bot check",
+        ),
+    ],
+)
+async def test_fetch_reports_unusable_page_as_failure(page: str, reason: str) -> None:
+    with patch(
+        "mas_deepr.mcp_backend.providers.crawl4ai_fetch.AsyncWebCrawler",
+        return_value=_fake_crawler(_FakeResult(success=True, markdown=page)),
+    ):
+        text = await fetch("http://x.com", timeout_s=5.0, max_chars=100)
+
+    assert text == f"[fetch_failed: {reason}]"
+
+
+@pytest.mark.asyncio
+async def test_fetch_keeps_article_that_mentions_captcha() -> None:
+    page = "A CAPTCHA is a challenge-response test. " * 50
+    with patch(
+        "mas_deepr.mcp_backend.providers.crawl4ai_fetch.AsyncWebCrawler",
+        return_value=_fake_crawler(_FakeResult(success=True, markdown=page)),
+    ):
+        text = await fetch("http://x.com", timeout_s=5.0, max_chars=5000)
+
+    assert text == page

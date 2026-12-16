@@ -66,6 +66,12 @@ def without_code_exec_hint(instructions: str) -> str:
     return _CODE_EXEC_HINT.sub("", instructions, count=1)
 
 
+def with_date(instructions: str, today: str) -> str:
+    """Put the date in front of a role's instructions, so "now" and "current"
+    are not guessed (a Browser once reported a made-up current date)."""
+    return f"Today's date is {today}.\n\n{instructions}"
+
+
 class PromptTemplate(BaseModel):
     role: str
     version: str

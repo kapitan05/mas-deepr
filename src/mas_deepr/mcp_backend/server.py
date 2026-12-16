@@ -54,7 +54,7 @@ def build_server(settings: Settings) -> FastMCP:
             "crawl4ai", max_concurrent=settings.crawl4ai_max_concurrent
         )(crawl4ai_fetch.fetch)
     )
-    _s2 = cached("s2", cache, key_params=("query", "max_results"))(
+    _s2 = cached("s2_passages", cache, key_params=("query", "max_results"))(
         # Pacing lives inside the provider: every HTTP attempt (retries
         # included) takes a token from a burst-free bucket (capacity 1, one
         # token per 1/rate s). The previous (rate*10 per 10 s) bucket let ~9
@@ -71,8 +71,9 @@ def build_server(settings: Settings) -> FastMCP:
             openalex_api_key=settings.openalex_api_key or None,
         )
     )
-    _pubmed = cached("pubmed", cache, key_params=("query", "max_results"))(
-        rate_limited("pubmed", max_rate=settings.pubmed_rate_per_sec)(pubmed.search)
+    # Paced per HTTP request inside the provider (a search is two requests).
+    _pubmed = cached("pubmed_abstracts", cache, key_params=("query", "max_results"))(
+        functools.partial(pubmed.search, rate_per_sec=settings.pubmed_rate_per_sec)
     )
     _wikipedia = cached("wikipedia", cache, key_params=("query", "max_results"))(
         rate_limited("wikipedia", max_rate=settings.wikipedia_rate_per_sec)(
@@ -128,7 +129,7 @@ def build_server(settings: Settings) -> FastMCP:
     @mcp.tool
     async def fetch_page(
         url: Annotated[str, "The absolute URL to fetch."],
-        max_chars: Annotated[int, "Truncate extracted text to this many chars."] = 8000,
+        max_chars: Annotated[int, "Truncate extracted text to this many chars."] = 5000,
         timeout_s: Annotated[float, "Per-page timeout in seconds."] = 20.0,
     ) -> str:
         """Fetch a web page (Crawl4AI) and return cleaned main-text content."""
@@ -137,10 +138,10 @@ def build_server(settings: Settings) -> FastMCP:
     @mcp.tool
     async def semantic_scholar_search(
         query: Annotated[str, "Academic search query."],
-        max_results: Annotated[int, "Max papers to return."] = 5,
+        max_results: Annotated[int, "Max passages to return."] = 5,
     ) -> list[dict[str, str]]:
-        """Search academic papers (Semantic Scholar; OpenAlex if S2 is
-        rate-limited) and return titles, URLs and abstracts."""
+        """Search inside academic papers (Semantic Scholar) and return matching
+        passages; abstracts from OpenAlex if S2 is rate-limited."""
         return await _s2(query, max_results=max_results)
 
     @mcp.tool
@@ -148,7 +149,7 @@ def build_server(settings: Settings) -> FastMCP:
         query: Annotated[str, "Biomedical search query."],
         max_results: Annotated[int, "Max results to return."] = 5,
     ) -> list[dict[str, str]]:
-        """Search biomedical literature via PubMed (free, no key required)."""
+        """Search biomedical literature via PubMed; returns abstracts (free)."""
         return await _pubmed(query, max_results=max_results)
 
     @mcp.tool

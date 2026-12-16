@@ -12,12 +12,23 @@ wherever the MCP server process runs -- a deploy-time step, not something
 
 import asyncio
 import logging
+import re
 
 from crawl4ai import AsyncWebCrawler, BrowserConfig, CacheMode, CrawlerRunConfig
 from crawl4ai.content_filter_strategy import PruningContentFilter
 from crawl4ai.markdown_generation_strategy import DefaultMarkdownGenerator
 
 logger = logging.getLogger(__name__)
+
+# Bot-check interstitials that Crawl4AI reports as success (PubMed/PMC served
+# one for 6 of 133 fetches in a 50-question run). Only short pages are tested,
+# so an article that merely mentions one of these phrases is kept.
+_BOT_CHECK = re.compile(
+    r"checking your browser|just a moment\.\.\.|verify (?:that )?you are (?:a )?human"
+    r"|enable javascript and cookies|captcha",
+    re.IGNORECASE,
+)
+_BOT_CHECK_MAX_CHARS = 1000
 
 _BROWSER_CONFIG = BrowserConfig(headless=True, verbose=False)
 
@@ -61,11 +72,22 @@ def _page_text(markdown: object) -> str:
     return raw if isinstance(raw, str) else str(markdown or "")
 
 
+def _unusable_reason(text: str) -> str | None:
+    """Why a "successful" page carries no evidence, or ``None`` if it may."""
+    body = text.strip()
+    if not body:
+        return "empty page"
+    if len(body) <= _BOT_CHECK_MAX_CHARS and _BOT_CHECK.search(body):
+        return "blocked by bot check"
+    return None
+
+
 async def fetch(url: str, *, timeout_s: float, max_chars: int) -> str:
     """Fetch a URL via a headless browser and return cleaned markdown text,
     truncated to ``max_chars``.
 
-    Never raises -- a failed fetch (bad URL, timeout, render error) returns
+    Never raises -- a failed fetch (bad URL, timeout, render error, bot-check
+    or empty page) returns
     an inline ``"[fetch_failed: ...]"`` marker, mirroring the convention
     the pre-MCP ``tools/fetch.py`` already established, so one bad URL
     doesn't abort the agent loop.
@@ -75,7 +97,10 @@ async def fetch(url: str, *, timeout_s: float, max_chars: int) -> str:
         cache_mode=CacheMode.BYPASS,
         page_timeout=int(timeout_s * 1000),
         markdown_generator=DefaultMarkdownGenerator(
-            content_filter=PruningContentFilter()
+            content_filter=PruningContentFilter(),
+            # Link targets were ~31% of the fetched characters and the model
+            # gets its URLs from the search tools (DR-Tulu: ignore_links=True).
+            options={"ignore_links": True, "ignore_images": True},
         ),
     )
     try:
@@ -95,6 +120,10 @@ async def fetch(url: str, *, timeout_s: float, max_chars: int) -> str:
         )
         return f"[fetch_failed: {result.error_message}]"[:max_chars]
 
-    text = _page_text(result.markdown)[:max_chars]
+    text = _page_text(result.markdown)
+    if reason := _unusable_reason(text):
+        logger.warning("crawl4ai_fetch unusable url=%s reason=%s", url, reason)
+        return f"[fetch_failed: {reason}]"[:max_chars]
+    text = text[:max_chars]
     logger.info("crawl4ai_fetch ok url=%s chars=%d", url, len(text))
     return text

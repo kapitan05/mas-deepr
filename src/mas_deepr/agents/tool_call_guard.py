@@ -51,6 +51,13 @@ the reply is left untouched for the C1 safety net in ``run_pipeline``.
    sees that call's result next turn and asks for the next one itself --
    the one-call-per-turn rhythm the template was built for.
 
+4. Per-run allowance (``current_tool_allowance``). One question has a total
+   tool-call budget split over its Browsers, so each Browser run gets its own
+   limit; MAF's ``max_function_calls`` can't hold it (one client serves many
+   questions at once). Once the run's history holds that many calls, the next
+   request becomes the final turn of case 1. Like MAF's limit it is checked
+   between turns: a parallel batch that crosses it is still executed whole.
+
 History rule (same as context_budget.py): request-side changes go into new
 lists/dicts, never into objects MAF keeps in its loop history.
 """
@@ -96,6 +103,23 @@ class ToolGuardStats:
 current_tool_guard_stats: contextvars.ContextVar[ToolGuardStats | None] = (
     contextvars.ContextVar("current_tool_guard_stats", default=None)
 )
+
+
+current_tool_allowance: contextvars.ContextVar[int | None] = contextvars.ContextVar(
+    "current_tool_allowance", default=None
+)
+
+
+def _allowance_spent(messages: Sequence[Any]) -> bool:
+    allowance = current_tool_allowance.get()
+    if allowance is None:
+        return False
+    made = sum(
+        getattr(c, "type", None) == "function_call"
+        for m in messages
+        for c in getattr(m, "contents", None) or []
+    )
+    return made >= allowance
 
 
 def _tool_name(tool: Any) -> str | None:
@@ -196,6 +220,28 @@ def _keep_first_call(message: Any) -> Message | None:
         c for c in contents if getattr(c, "type", None) != "function_call" or c is first
     ]
     return _copy_message(message, kept)
+
+
+def _trim_call_preamble(message: Any) -> Message | None:
+    """Copy of a text + tool-call reply without whitespace after the text, or
+    ``None`` if nothing changes. vLLM's Hermes parser keeps the newline before
+    ``<tool_call>`` and the Qwen template adds its own, so the next prompt
+    would show a blank line the model never wrote."""
+    contents = list(getattr(message, "contents", None) or [])
+    if not any(getattr(c, "type", None) == "function_call" for c in contents):
+        return None
+    changed = False
+    for i, content in enumerate(contents):
+        text = getattr(content, "text", None)
+        if getattr(content, "type", None) != "text" or not isinstance(text, str):
+            continue
+        if text.strip() and text != text.rstrip():
+            contents[i] = Content.from_text(
+                text=text.rstrip(),
+                raw_representation=getattr(content, "raw_representation", None),
+            )
+            changed = True
+    return _copy_message(message, contents) if changed else None
 
 
 def _convert_reply(
@@ -349,6 +395,11 @@ class ToolCallGuardMiddleware(ChatMiddleware):
         if tools and options.get("tool_choice") == "none":
             await self._final_turn(context, call_next, options, tools, stats)
             return
+        if tools and _allowance_spent(context.messages):
+            options = {**options, "tool_choice": "none"}
+            context.options = options
+            await self._final_turn(context, call_next, options, tools, stats)
+            return
 
         await call_next()
 
@@ -374,3 +425,6 @@ class ToolCallGuardMiddleware(ChatMiddleware):
             trimmed = _keep_first_call(messages[-1])
             if trimmed is not None:
                 messages[-1] = trimmed
+        preamble = _trim_call_preamble(messages[-1])
+        if preamble is not None:
+            messages[-1] = preamble

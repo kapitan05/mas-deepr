@@ -19,8 +19,8 @@ def make_semantic_scholar_tool(
     @tool(
         name="semantic_scholar_search",
         description=(
-            "Search academic papers via Semantic Scholar and return "
-            "titles, URLs, and abstracts."
+            "Search inside academic papers and return the passages that best "
+            "match the query, with paper titles and URLs."
         ),
     )
     async def semantic_scholar_search_tool(
