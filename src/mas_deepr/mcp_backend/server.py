@@ -71,8 +71,9 @@ def build_server(settings: Settings) -> FastMCP:
             openalex_api_key=settings.openalex_api_key or None,
         )
     )
-    _pubmed = cached("pubmed", cache, key_params=("query", "max_results"))(
-        rate_limited("pubmed", max_rate=settings.pubmed_rate_per_sec)(pubmed.search)
+    # Paced per HTTP request inside the provider (a search is two requests).
+    _pubmed = cached("pubmed_abstracts", cache, key_params=("query", "max_results"))(
+        functools.partial(pubmed.search, rate_per_sec=settings.pubmed_rate_per_sec)
     )
     _wikipedia = cached("wikipedia", cache, key_params=("query", "max_results"))(
         rate_limited("wikipedia", max_rate=settings.wikipedia_rate_per_sec)(
@@ -148,7 +149,7 @@ def build_server(settings: Settings) -> FastMCP:
         query: Annotated[str, "Biomedical search query."],
         max_results: Annotated[int, "Max results to return."] = 5,
     ) -> list[dict[str, str]]:
-        """Search biomedical literature via PubMed (free, no key required)."""
+        """Search biomedical literature via PubMed; returns abstracts (free)."""
         return await _pubmed(query, max_results=max_results)
 
     @mcp.tool

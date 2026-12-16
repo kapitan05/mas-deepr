@@ -196,6 +196,10 @@ class Settings(BaseSettings):
     # a single Apple Silicon laptop (see the deployment checklist).
     crawl4ai_max_concurrent: int = 3
 
+    # Date shown to the agents: "today" (date of the run), an ISO date to fix
+    # it (reproducible evals), or "" for none.
+    prompt_date: str = "today"
+
     # Agent loop limits
     max_sub_queries: int = 4
     max_tool_calls_per_query: int = 8  # per Browser

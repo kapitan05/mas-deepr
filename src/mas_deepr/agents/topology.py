@@ -19,6 +19,7 @@ import contextlib
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Any, cast
 
 from agent_framework import Agent, ChatOptions, FunctionTool
@@ -56,6 +57,7 @@ from mas_deepr.llm.rate_limit import (
 from mas_deepr.memory import MemoryStrategy, PassRecord, StatelessStrategy
 from mas_deepr.memory.base import BranchTrajectory, MainThreadState
 from mas_deepr.prompts import AnswerMode, load_prompt
+from mas_deepr.prompts.registry import with_date
 from mas_deepr.telemetry import TelemetryTracker, Timer, usage_from_response
 from mas_deepr.telemetry.tracing import (
     agent_display,
@@ -244,11 +246,18 @@ def build_pipeline(
         ]
     }
 
+    today = settings.prompt_date
+    if today == "today":
+        today = date.today().isoformat()
+
+    def dated(instructions: str) -> str:
+        return with_date(instructions, today) if today else instructions
+
     manager = Agent(
         client,
-        instructions=load_prompt(
-            "manager", prefer_compiled=prefer_compiled
-        ).instructions,
+        instructions=dated(
+            load_prompt("manager", prefer_compiled=prefer_compiled).instructions
+        ),
         name="manager",
         **guard_kwargs,
     )
@@ -318,21 +327,23 @@ def build_pipeline(
     ]
     browser = Agent(
         browser_client,
-        instructions=load_prompt(
-            "browser", prefer_compiled=prefer_compiled
-        ).instructions,
+        instructions=dated(
+            load_prompt("browser", prefer_compiled=prefer_compiled).instructions
+        ),
         name="browser",
         tools=browser_tools,
         **tool_role_kwargs,
     )
     synthesizer = Agent(
         client,
-        instructions=load_prompt(
-            "synthesizer",
-            prefer_compiled=prefer_compiled,
-            answer_mode="short_form",
-            code_exec=spec.supports_code_exec,
-        ).instructions,
+        instructions=dated(
+            load_prompt(
+                "synthesizer",
+                prefer_compiled=prefer_compiled,
+                answer_mode="short_form",
+                code_exec=spec.supports_code_exec,
+            ).instructions
+        ),
         name="synthesizer",
         # Dropped, not just discouraged via prompt, for models that can't
         # reliably use it (ModelSpec.supports_code_exec) -- confirmed live
@@ -344,12 +355,14 @@ def build_pipeline(
     )
     synthesizer_long = Agent(
         client,
-        instructions=load_prompt(
-            "synthesizer",
-            prefer_compiled=prefer_compiled,
-            answer_mode="long_form",
-            code_exec=spec.supports_code_exec,
-        ).instructions,
+        instructions=dated(
+            load_prompt(
+                "synthesizer",
+                prefer_compiled=prefer_compiled,
+                answer_mode="long_form",
+                code_exec=spec.supports_code_exec,
+            ).instructions
+        ),
         name="synthesizer_long",
         tools=[make_code_exec_tool()] if spec.supports_code_exec else [],
         **tool_role_kwargs,
@@ -370,9 +383,9 @@ def build_pipeline(
     # keeps the tools visible and is exactly where the leak comes from.
     browser_recovery = Agent(
         client,
-        instructions=load_prompt(
-            "browser", prefer_compiled=prefer_compiled
-        ).instructions,
+        instructions=dated(
+            load_prompt("browser", prefer_compiled=prefer_compiled).instructions
+        ),
         name="browser_recovery",
         **guard_kwargs,
     )
@@ -440,6 +453,16 @@ def choice_from_message(message: Any) -> OpenAIChoice | None:
             if isinstance(raw, OpenAIChoice):
                 return raw
     return None
+
+
+def _answer_text(messages: list[object], fallback: str) -> str:
+    """Text of the last assistant message. MAF's ``response.text`` joins all
+    turns, so the reasons written before tool calls would end up in the answer.
+    """
+    for message in reversed(messages):
+        if getattr(message, "role", None) == "assistant":
+            return (getattr(message, "text", None) or "").strip()
+    return fallback
 
 
 @traced(
@@ -535,7 +558,7 @@ async def _run_agent(
         output_tokens,
     )
     messages = list(getattr(resp, "messages", None) or [])
-    return AgentTurn(text=resp.text or "", messages=messages)
+    return AgentTurn(text=_answer_text(messages, resp.text or ""), messages=messages)
 
 
 # Caps on how much gathered tool output the recovery retry re-sends: each

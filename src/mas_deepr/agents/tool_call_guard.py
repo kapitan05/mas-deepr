@@ -222,6 +222,28 @@ def _keep_first_call(message: Any) -> Message | None:
     return _copy_message(message, kept)
 
 
+def _trim_call_preamble(message: Any) -> Message | None:
+    """Copy of a text + tool-call reply without whitespace after the text, or
+    ``None`` if nothing changes. vLLM's Hermes parser keeps the newline before
+    ``<tool_call>`` and the Qwen template adds its own, so the next prompt
+    would show a blank line the model never wrote."""
+    contents = list(getattr(message, "contents", None) or [])
+    if not any(getattr(c, "type", None) == "function_call" for c in contents):
+        return None
+    changed = False
+    for i, content in enumerate(contents):
+        text = getattr(content, "text", None)
+        if getattr(content, "type", None) != "text" or not isinstance(text, str):
+            continue
+        if text.strip() and text != text.rstrip():
+            contents[i] = Content.from_text(
+                text=text.rstrip(),
+                raw_representation=getattr(content, "raw_representation", None),
+            )
+            changed = True
+    return _copy_message(message, contents) if changed else None
+
+
 def _convert_reply(
     message: Any, tool_names: set[str], *, max_calls: int | None = None
 ) -> tuple[Message, int] | None:
@@ -403,3 +425,6 @@ class ToolCallGuardMiddleware(ChatMiddleware):
             trimmed = _keep_first_call(messages[-1])
             if trimmed is not None:
                 messages[-1] = trimmed
+        preamble = _trim_call_preamble(messages[-1])
+        if preamble is not None:
+            messages[-1] = preamble

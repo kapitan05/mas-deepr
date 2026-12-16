@@ -61,7 +61,7 @@ def _semaphore_for(provider: str, max_concurrent: int) -> asyncio.Semaphore:
     return _SEMAPHORES[key]
 
 
-def semantic_scholar_limit(rate_per_sec: float) -> dict[str, float]:
+def strict_limit(rate_per_sec: float) -> dict[str, float]:
     """``rate_limited`` kwargs for a strict, burst-free ``rate_per_sec``.
 
     aiolimiter's capacity is ``max_rate``; capacity 1 refilled every
@@ -70,6 +70,9 @@ def semantic_scholar_limit(rate_per_sec: float) -> dict[str, float]:
     if rate_per_sec <= 0:
         raise ValueError("rate_per_sec must be positive")
     return {"max_rate": 1.0, "time_period": 1.0 / rate_per_sec}
+
+
+semantic_scholar_limit = strict_limit
 
 
 def rate_limited(
