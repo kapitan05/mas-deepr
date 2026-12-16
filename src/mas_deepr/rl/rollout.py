@@ -502,8 +502,13 @@ async def _run_rollout_pipeline(
         slm_api_key=model.inference_api_key or "EMPTY",
         slm_model=model.get_inference_name(step=step),
         mcp_enabled_tools=get_tool_scope(tool_scope),
-        # Always the policy's true distribution (item 8b), whatever .env says.
+        # Always the policy's true distribution (item 8b), whatever .env says:
+        # the train profile, and none of the explicit llm_* overrides (a
+        # seed would also make every rollout of a GRPO group identical).
         sampling_profile="train",
+        llm_temperature=None,
+        llm_top_p=None,
+        llm_seed=None,
     )
     # Endpoint/name come from ART; *behaviour* (tool-call quirks, code-exec
     # support, context window) from the registry entry for the same base
@@ -538,6 +543,7 @@ async def _run_rollout_pipeline(
         max_tool_calls_per_query=settings.max_tool_calls_per_query,
         memory=None if memory == "stateless" else get_memory_strategy(memory),
         capture_logprobs=True,
+        answer_mode=question.answer_mode,
     )
 
 

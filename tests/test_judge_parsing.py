@@ -1,3 +1,5 @@
+from typing import Any
+
 import pytest
 
 from mas_deepr.data.schema import RubricCriterion
@@ -174,3 +176,91 @@ def test_evolving_rubrics_skips_leading_bracketed_prose() -> None:
     )
     out = _parse_evolving_rubrics(raw, max_new=5)
     assert [r.criterion for r in out] == ["Cites X"]
+
+
+def test_parse_ignores_bracketed_and_braced_prose() -> None:
+    rubric_raw = (
+        "Criterion [0] checked and [1] failed:\n"
+        '[{"index": 0, "satisfied": true}, {"index": 1, "satisfied": false}]\n'
+        "Notes [done]."
+    )
+    assert _parse_rubric_verdicts(rubric_raw, num_criteria=2) == [True, False]
+
+    fenced = '```json\n[{"index": 0, "satisfied": true}]\n```'
+    assert _parse_rubric_verdicts(fenced, num_criteria=1) == [True]
+
+    hallucination_raw = '{context: "ignored"}\n{"hallucinated": true}\n[end]'
+    assert _parse_hallucination_verdict(hallucination_raw) is True
+
+    evolving_raw = (
+        "Criterion [2] needs refinement.\n"
+        '[{"type": "positive", "criterion": "Cites RCT [1]"}]\n'
+        "[end]"
+    )
+    parsed = _parse_evolving_rubrics(evolving_raw, max_new=5)
+    assert [r.criterion for r in parsed] == ["Cites RCT [1]"]
+
+
+@pytest.mark.asyncio
+async def test_judge_client_sampling_and_parse_failure_tracking(
+    tmp_path: Any, caplog: Any, monkeypatch: Any
+) -> None:
+    from typing import cast
+
+    from agent_framework import Agent
+
+    from mas_deepr.config import ModelSpec, Settings
+    from mas_deepr.evals.judge import JudgeClient, JudgeParseError
+    from mas_deepr.telemetry import TelemetryTracker
+
+    class _FakeResp:
+        def __init__(self, text: str) -> None:
+            self.text = text
+            self.usage_details = {"input_token_count": 3, "output_token_count": 2}
+
+    class _FakeAgent:
+        def __init__(self, reply: str) -> None:
+            self.reply = reply
+            self.options: list[Any] = []
+
+        async def run(self, prompt: str, **kwargs: Any) -> _FakeResp:
+            self.options.append(kwargs.get("options"))
+            return _FakeResp(self.reply)
+
+    monkeypatch.setenv("TAVILY_API_KEY", "x")
+    spec = ModelSpec(key="fake", model_id="fake", family="qwen3")
+    tracker = TelemetryTracker(tmp_path / "judge.jsonl", run_id="r", phase="eval")
+
+    settings = Settings(_env_file=None, judge_temperature=0.0, judge_seed=42)  # type: ignore[call-arg]
+    client = JudgeClient(spec=spec, settings=settings, tracker=tracker)
+    fake_agent = _FakeAgent("garbled non-json reply")
+    client._agent = cast(Agent, fake_agent)
+
+    rubrics = [RubricCriterion(criterion="a", weight=1.0, axis="x")]
+    # Unparseable rubric verdicts: one retry, then an error (#12) -- never a
+    # silent score of 0. Both calls carry the judge sampling options.
+    with (
+        caplog.at_level("WARNING", logger="mas_deepr.evals.judge"),
+        pytest.raises(JudgeParseError),
+    ):
+        await client.grade_research_rubrics(
+            prompt="q", rubrics=rubrics, response="ans", question_id="q1"
+        )
+    assert client.parse_failures["rubrics"] == 1
+    assert "judge parse failure kind=rubrics question_id=q1" in caplog.text
+    assert fake_agent.options == [{"temperature": 0.0, "seed": 42}] * 2
+
+    strict = JudgeClient(
+        spec=spec,
+        settings=Settings(_env_file=None, judge_temperature=None),  # type: ignore[call-arg]
+        tracker=tracker,
+        raise_on_parse_error=True,
+    )
+    strict_agent = _FakeAgent("cannot decide")
+    strict._agent = cast(Agent, strict_agent)
+    with pytest.raises(JudgeParseError, match="browsecomp"):
+        await strict.grade_browsecomp(
+            question="q", correct_answer="a", response="ans", question_id="q2"
+        )
+    assert strict.parse_failures["browsecomp"] == 1
+    assert strict_agent.options == [None]

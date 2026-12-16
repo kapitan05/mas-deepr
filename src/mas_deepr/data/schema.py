@@ -4,6 +4,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from mas_deepr.prompts.registry import AnswerMode
+
 
 class RubricCriterion(BaseModel):
     criterion: str
@@ -27,3 +29,10 @@ class Question(BaseModel):
     answer_aliases: list[str] = Field(default_factory=list)
     rubrics: list[RubricCriterion] | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @property
+    def answer_mode(self) -> AnswerMode:
+        """``"long_form"`` for rubric-graded questions (ResearchQA,
+        HealthBench, ResearchRubrics, DR-Tulu paper rubrics); ``"short_form"``
+        for single-answer questions (FRAMES, BrowseComp, MuSiQue, HotpotQA)."""
+        return "long_form" if self.rubrics is not None else "short_form"

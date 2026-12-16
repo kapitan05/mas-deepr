@@ -5,8 +5,8 @@ description = "Multi-agent SLM deep-research stack: MAF topology, DSPy prompt co
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "agent-framework-core>=1.11.0",
-    "agent-framework-openai>=1.10.1",
+    "agent-framework-core>=1.20.0",
+    "agent-framework-openai>=1.15.0",
     "aiolimiter>=1.3.0",
     "crawl4ai>=0.9.4",
     "dspy[optuna]>=3.2.1",  # optuna: MIPROv2's optimizer (optional in dspy 3.2)
@@ -31,11 +31,15 @@ dependencies = [
 r2 = [
     "boto3>=1.40.0",
 ]
+# W&B Weave tracing (telemetry/tracing.py); off unless init_tracing() is called.
+obs = [
+    "weave>=0.54.0",
+]
 rl-art = [
     "openpipe-art>=0.5.20",
     "peft>=0.21.1",
     "torch>=2.14.0",
-    "transformers>=5.17.0",
+    "transformers>=5.23.0",
     "trl>=1.14.1",
 ]
 
@@ -104,6 +108,11 @@ ignore_missing_imports = true
 # default environment doesn't have it; scripts/probe_training_api.py imports it.
 [[tool.mypy.overrides]]
 module = ["pyarrow.*"]
+ignore_missing_imports = true
+
+# obs extra (weave) -- telemetry/tracing.py imports it lazily.
+[[tool.mypy.overrides]]
+module = ["weave.*"]
 ignore_missing_imports = true
 
 # tests/test_rollout.py's `# type: ignore[...]` comments suppress real

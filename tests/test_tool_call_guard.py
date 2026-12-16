@@ -10,6 +10,7 @@ library behavior the fix depends on:
   executed, budget-counted calls -- and nothing else gets converted.
 """
 
+import asyncio
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
@@ -32,10 +33,15 @@ from mas_deepr.agents.tool_call_guard import (
     NO_TOOLS_LEFT_INSTRUCTION,
     ToolCallGuardMiddleware,
     ToolGuardStats,
+    current_tool_allowance,
     current_tool_guard_stats,
     parse_text_tool_calls,
 )
-from mas_deepr.agents.topology import ResearchPipeline, run_pipeline
+from mas_deepr.agents.topology import (
+    ResearchPipeline,
+    _tool_allowance,
+    run_pipeline,
+)
 from mas_deepr.config import ModelSpec, Settings, get_model
 from mas_deepr.telemetry import TelemetryTracker
 
@@ -153,7 +159,7 @@ def _text(text: str, raw: Any = None) -> Message:
 
 
 async def _run(
-    client: _FakeClient, *, single: bool = False
+    client: _FakeClient, *, single: bool = False, keep: bool = False
 ) -> tuple[Any, ToolGuardStats]:
     executions.clear()
     agent = Agent(
@@ -161,7 +167,11 @@ async def _run(
         name="browser",
         instructions="SYS",
         tools=[fetch_page],
-        middleware=[ToolCallGuardMiddleware(single_tool_call_per_turn=single)],
+        middleware=[
+            ToolCallGuardMiddleware(
+                single_tool_call_per_turn=single, final_turn_keeps_tools=keep
+            )
+        ],
     )
     stats = ToolGuardStats()
     token = current_tool_guard_stats.set(stats)
@@ -173,8 +183,76 @@ async def _run(
 
 
 @pytest.mark.asyncio
+async def test_final_turn_keeps_tools_and_nudges_inside_tool_result() -> None:
+    # A model that honours tool_choice="none" (the normal case).
+    def script(n: int, options: Any) -> Message:
+        if options.get("tool_choice") == "none":
+            return _text("Final answer from evidence.")
+        return _real_call(n)
+
+    client = _FakeClient(script=script)
+    client.function_invocation_configuration["max_function_calls"] = 2
+    resp, stats = await _run(client, keep=True)
+
+    assert len(executions) == 2
+    final_messages, final_options = client.requests[-1]
+    # Same tools as every earlier turn -> same system prompt -> prefix kept.
+    assert final_options.get("tools") and final_options["tool_choice"] == "none"
+    last = final_messages[-1]
+    assert last.role == "tool"  # no extra user turn
+    assert last.contents[-1].result.endswith(NO_TOOLS_LEFT_INSTRUCTION)
+    assert last.contents[-1].result.startswith("content of https://p")
+    assert len(client.requests) == 3  # 2 tool turns + 1 final, no retry
+    assert resp.text == "Final answer from evidence."
+    assert (stats.final_turns, stats.final_turn_leaks) == (1, 0)
+    assert stats.final_turns_without_tools == 0
+    # The nudge is request-only: MAF's history keeps the original result.
+    results = [
+        c for m in resp.messages for c in m.contents if c.type == "function_result"
+    ]
+    assert all(NO_TOOLS_LEFT_INSTRUCTION not in str(c.result) for c in results)
+
+
+@pytest.mark.asyncio
+async def test_final_turn_text_leak_retried_without_tools() -> None:
+    def script(n: int, options: Any) -> Message:
+        if options.get("tool_choice") == "none":
+            return _text('<tool_call>{"name": "fetch_page"}</tool_call>')
+        if options.get("tools"):
+            return _real_call(n)
+        return _text("Answer after retry.")
+
+    client = _FakeClient(script=script)
+    client.function_invocation_configuration["max_function_calls"] = 1
+    resp, stats = await _run(client, keep=True)
+
+    assert resp.text == "Answer after retry."
+    assert (stats.final_turns, stats.final_turn_leaks) == (1, 1)
+    assert stats.final_turns_without_tools == 1
+
+
+@pytest.mark.asyncio
+async def test_final_turn_endpoint_error_retried_without_tools() -> None:
+    # gpt-oss behind vLLM's harmony parser: a tool call on a tool_choice=
+    # "none" turn made the endpoint fail (live 2026-12-07).
+    def script(n: int, options: Any) -> Message:
+        if options.get("tool_choice") == "none":
+            raise RuntimeError("unexpected tokens remaining in message header")
+        if options.get("tools"):
+            return _real_call(n)
+        return _text("Answer after retry.")
+
+    client = _FakeClient(script=script)
+    client.function_invocation_configuration["max_function_calls"] = 1
+    resp, stats = await _run(client, keep=True)
+
+    assert resp.text == "Answer after retry."
+    assert (stats.final_turn_leaks, stats.final_turns_without_tools) == (1, 1)
+
+
+@pytest.mark.asyncio
 async def test_budget_enforced_and_final_call_has_no_tools() -> None:
-    # A model that would call tools forever, unless no tools are offered.
+    # Default (final_turn_keeps_tools=False): no tools + user nudge.
     def script(n: int, options: Any) -> Message:
         if options.get("tools"):
             return _real_call(n)
@@ -189,7 +267,7 @@ async def test_budget_enforced_and_final_call_has_no_tools() -> None:
     assert "tools" not in final_options and "tool_choice" not in final_options
     assert final_messages[-1].text == NO_TOOLS_LEFT_INSTRUCTION
     assert resp.text == "Final answer from evidence."
-    assert stats.final_turns_without_tools == 1
+    assert stats.final_turns_without_tools == 1 and stats.final_turn_leaks == 0
     # The nudge is request-only: MAF's returned history doesn't contain it.
     assert all(m.text != NO_TOOLS_LEFT_INSTRUCTION for m in resp.messages)
 
@@ -408,3 +486,127 @@ async def test_run_pipeline_applies_budget_to_browser_client(tmp_path: Path) -> 
     # The old, ineffective kwarg is gone.
     assert "function_invocation_kwargs" not in browser.kwargs[0]
     assert result.tool_guard_stats is not None
+
+
+def test_synthesizer_prompt_names_run_python_only_when_offered(
+    settings: Settings, tmp_path: Path
+) -> None:
+    for code_exec in (True, False):
+        spec = ModelSpec(
+            key="m", model_id="m", family="qwen3", supports_code_exec=code_exec
+        )
+        pipeline = build_pipeline(
+            spec=spec,
+            settings=settings,
+            tracker=TelemetryTracker(tmp_path / "t.jsonl", run_id="t", phase="test"),
+        )
+        for agent in (pipeline.synthesizer, pipeline.synthesizer_long):
+            assert agent is not None
+            names = {t.name for t in agent.default_options.get("tools") or []}
+            assert ("run_python" in names) is code_exec
+            instructions = agent.default_options.get("instructions") or ""
+            assert ("run_python" in instructions) is code_exec
+
+
+def test_build_pipeline_passes_final_turn_flag(
+    settings: Settings, tmp_path: Path
+) -> None:
+    tracker = TelemetryTracker(tmp_path / "t.jsonl", run_id="t", phase="test")
+    for keep in (False, True):
+        spec = get_model("gpt-4.1").model_copy(update={"final_turn_keeps_tools": keep})
+        pipeline = build_pipeline(spec=spec, settings=settings, tracker=tracker)
+        assert _guard(pipeline.browser).final_turn_keeps_tools is keep
+
+
+# --- Per-question tool budget --------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("keep", [True, False])
+async def test_allowance_ends_run_below_client_limit(keep: bool) -> None:
+    def script(n: int, options: Any) -> Message:
+        if options.get("tools") and options.get("tool_choice") != "none":
+            return _real_call(n)
+        return _text("Final answer.")
+
+    client = _FakeClient(script=script)
+    client.function_invocation_configuration["max_function_calls"] = 8
+    token = current_tool_allowance.set(2)
+    try:
+        resp, stats = await _run(client, keep=keep)
+    finally:
+        current_tool_allowance.reset(token)
+
+    assert len(executions) == 2
+    assert resp.text == "Final answer."
+    assert stats.final_turns == 1 and stats.final_turn_leaks == 0
+
+
+@pytest.mark.asyncio
+async def test_concurrent_runs_on_one_client_keep_their_own_allowance() -> None:
+    def script(n: int, options: Any) -> Message:
+        return _real_call(n) if options.get("tools") else _text("done")
+
+    client = _FakeClient(script=script)
+    client.function_invocation_configuration["max_function_calls"] = 8
+    agent = Agent(
+        client,
+        name="browser",
+        instructions="SYS",
+        tools=[fetch_page],
+        middleware=[ToolCallGuardMiddleware()],
+    )
+
+    async def run(allowance: int) -> int:
+        current_tool_allowance.set(allowance)  # own context per gather() task
+        resp = await agent.run("q")
+        return sum(c.type == "function_call" for m in resp.messages for c in m.contents)
+
+    assert await asyncio.gather(run(1), run(4), run(2)) == [1, 4, 2]
+
+
+def test_tool_allowance_shares_budget_and_rolls_over() -> None:
+    assert _tool_allowance(None, 3, 8) == 8  # no total: per-Browser limit only
+    assert _tool_allowance(10, 1, 8) == 8
+    assert _tool_allowance(10, 4, 8) == 3
+    assert _tool_allowance(9, 3, 8) == 3  # first Browser used only 1 of 3
+    assert _tool_allowance(0, 2, 8) == 1  # overspent: still one search
+    remaining = 10
+    shares: list[int] = []
+    for left in (4, 3, 2, 1):
+        shares.append(_tool_allowance(remaining, left, 8))
+        remaining -= shares[-1]
+    assert shares == [3, 3, 2, 2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("parallel", [False, True])
+async def test_pipeline_never_exceeds_total_tool_calls(
+    tmp_path: Path, parallel: bool
+) -> None:
+    def script(n: int, options: Any) -> Message:
+        return _real_call(n) if options.get("tools") else _text("finding")
+
+    client = _FakeClient(script=script)
+    browser = Agent(
+        client,
+        name="browser",
+        instructions="SYS",
+        tools=[fetch_page],
+        middleware=[ToolCallGuardMiddleware()],
+    )
+    pipeline = ResearchPipeline(
+        manager=cast(Agent, _FakeAgent(["1. A?\n2. B?\n3. C?\n4. D?"])),
+        browser=browser,
+        synthesizer=cast(Agent, _FakeAgent(["final"])),
+        spec=ModelSpec(key="f", model_id="f", family="qwen3"),
+        tracker=TelemetryTracker(tmp_path / "t.jsonl", run_id="t", phase="dev"),
+        max_tool_calls_total=10,
+    )
+    executions.clear()
+    result = await run_pipeline(
+        pipeline, "q", question_id="tot", parallel_browsers=parallel
+    )
+    assert len(executions) == 10
+    assert len(result.findings) == 4
+    assert current_tool_allowance.get() is None

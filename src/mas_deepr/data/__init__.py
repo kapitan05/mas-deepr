@@ -5,6 +5,7 @@ from mas_deepr.data.health_bench import load_health_bench
 from mas_deepr.data.manifest import load_manifest, write_manifest
 from mas_deepr.data.research_qa import load_research_qa
 from mas_deepr.data.research_rubrics import load_research_rubrics
+from mas_deepr.data.sampling import sample_items
 from mas_deepr.data.schema import Question, RubricCriterion
 from mas_deepr.data.train_pool import (
     assign_split,
@@ -27,5 +28,6 @@ __all__ = [
     "load_musique",
     "load_research_qa",
     "load_research_rubrics",
+    "sample_items",
     "write_manifest",
 ]

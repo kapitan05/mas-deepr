@@ -200,6 +200,12 @@ at 14B.
   JSONL ledger. Never logs prompt/response content (privacy).
 - **W&B** (optional mirror): set `WANDB_API_KEY` and eval + training
   runs land in one `mas-deepr` project.
+- **Traces** (`telemetry/tracing.py`, opt-in, `uv sync --extra obs`): call
+  `init_tracing("<project>", sample_rate=0.05)` (or set `MAS_TRACE_SAMPLE`)
+  with `WANDB_API_KEY` set; a sampled share of questions appears in W&B
+  Weave as question -> agent (per role) -> LLM call -> tool call, with
+  prompts, outputs, tool args/results and latency. Contains question and
+  output text: public benchmarks only. Off = zero overhead.
 - **Logging** (`logging_config.py`): human-readable progress/debug
   output, separate from telemetry's permanent cost ledger.
 

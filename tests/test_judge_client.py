@@ -1,5 +1,6 @@
 """JudgeClient retry / failure handling (#12) with a fake agent -- no network."""
 
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +40,9 @@ def _judge(tmp_path: Path, replies: list[Any]) -> tuple[JudgeClient, _ScriptedAg
     judge._agent = agent  # type: ignore[assignment]
     judge._spec = _SPEC
     judge._tracker = TelemetryTracker(tmp_path / "t.jsonl", run_id="r", phase="test")
+    judge._sampling = {}
+    judge._raise_on_parse_error = False
+    judge.parse_failures = Counter()
     return judge, agent
 
 

@@ -127,3 +127,21 @@ async def test_record_tool_call_helper_success_has_no_error(tmp_path: Path) -> N
     df = summarize_tool_calls(tracker.tool_sink)
     row = df.to_dicts()[0]
     assert row["errors"] == 0
+
+
+@pytest.mark.asyncio
+async def test_fetch_failed_marker_counts_as_error(tmp_path: Path) -> None:
+    tracker = _tracker(tmp_path)
+
+    async def failing_fetch() -> str:
+        return "[fetch_failed: Just a moment...]"
+
+    await record_tool_call(
+        tracker,
+        tool_name="fetch_page",
+        provider="crawl4ai",
+        question_id="q1",
+        call=failing_fetch,
+    )
+    row = summarize_tool_calls(tracker.tool_sink).to_dicts()[0]
+    assert row["errors"] == 1

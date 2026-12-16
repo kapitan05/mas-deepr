@@ -27,9 +27,10 @@ import polars as pl
 
 from mas_deepr.agents import ResearchPipeline, run_pipeline
 from mas_deepr.data.schema import Question
-from mas_deepr.evals.graders import exact_match, extract_final_answer
-from mas_deepr.evals.judge import JudgeClient
-from mas_deepr.evals.summary import classify_generation_error
+from mas_deepr.evals.graders import best_f1, exact_match, extract_final_answer
+from mas_deepr.evals.judge import JudgeClient, _weighted_rubric_score
+from mas_deepr.evals.stats import aggregate_clipped_bootstrap_ci
+from mas_deepr.evals.summary import classify_generation_error, summarize_results
 from mas_deepr.memory import MemoryStrategy
 from mas_deepr.telemetry import Timer
 
@@ -66,29 +67,47 @@ class EvalRecord:
     # "model" (scored 0, counted) or "infra" (excluded, re-gradable) when
     # ``error`` is set -- see evals/summary.py (#13).
     error_kind: str | None = None
+    # Unclipped signed score (HealthBench official aggregate clipping) and
+    # auxiliary verifiable metrics (EM + best token-F1 alongside optional
+    # judge fallback). Default None keeps historical JSONL logs loadable.
+    raw_score: float | None = None
+    em_score: float | None = None
+    f1_score: float | None = None
 
 
 async def _grade(
-    question: Question, final_answer: str, judge: JudgeClient | None
+    question: Question,
+    final_answer: str,
+    judge: JudgeClient | None,
+    *,
+    frames_judge_fallback: bool = False,
 ) -> EvalRecord:
     if question.source in _VERIFIABLE_SOURCES:
         assert question.answer is not None
-        # Grade the terse "FINAL ANSWER: ..." line (prompts/templates/
-        # synthesizer.yaml), not the full explanation -- exact_match needs
-        # a short span to compare against a short gold string, and grading
-        # the whole prose response against it scored 0 unconditionally
-        # (see graders.py::extract_final_answer's docstring for the real
-        # baseline run this was caught on). ``final_answer`` on the record
-        # stays the full text either way -- that's what trajectory logs/
-        # human review want to see.
         candidate = extract_final_answer(final_answer)
         ok = exact_match(candidate, question.answer, question.answer_aliases)
+        f1 = best_f1(candidate, question.answer, question.answer_aliases)
+        em = 1.0 if ok else 0.0
+        metric = "exact_match"
+        score = em
+        if not ok and frames_judge_fallback and judge is not None:
+            judge_ok = await judge.grade_browsecomp(
+                question=question.prompt,
+                correct_answer=question.answer,
+                response=final_answer,
+                question_id=question.question_id,
+            )
+            score = 1.0 if judge_ok else 0.0
+            metric = "exact_match_or_judge"
         return EvalRecord(
             question_id=question.question_id,
             source=question.source,
-            metric="exact_match",
-            score=1.0 if ok else 0.0,
+            metric=metric,
+            score=score,
             final_answer=final_answer,
+            raw_score=score,
+            em_score=em,
+            f1_score=f1,
         )
 
     if judge is None:
@@ -104,12 +123,14 @@ async def _grade(
             response=final_answer,
             question_id=question.question_id,
         )
+        score = 1.0 if ok else 0.0
         return EvalRecord(
             question_id=question.question_id,
             source=question.source,
             metric="browsecomp_judge",
-            score=1.0 if ok else 0.0,
+            score=score,
             final_answer=final_answer,
+            raw_score=score,
         )
 
     if question.rubrics is not None:
@@ -117,18 +138,27 @@ async def _grade(
         # any rubric-bearing source (research_rubrics, research_qa,
         # health_bench, ...) reaches this same judge path for free, no
         # per-source grading branch needed.
-        score, _verdicts = await judge.grade_research_rubrics(
+        score, verdicts = await judge.grade_research_rubrics(
             prompt=question.prompt,
             rubrics=question.rubrics,
             response=final_answer,
             question_id=question.question_id,
         )
+        if len(verdicts) == len(question.rubrics):
+            raw_score = _weighted_rubric_score(
+                question.rubrics,
+                [bool(v.get("satisfied", False)) for v in verdicts],
+                clamp_negative=False,
+            )
+        else:
+            raw_score = score
         return EvalRecord(
             question_id=question.question_id,
             source=question.source,
             metric="rubric_compliance",
             score=score,
             final_answer=final_answer,
+            raw_score=raw_score,
         )
 
     raise ValueError(f"Unknown question source: {question.source!r}")
@@ -200,8 +230,10 @@ async def generate_benchmark(
 
     async def _one(question: Question) -> EvalRecord:
         async with semaphore:
-            try:
-                with Timer() as t:
+            err: Exception | None = None
+            result = None
+            with Timer() as t:
+                try:
                     result = await run_pipeline(
                         pipeline,
                         question.prompt,
@@ -209,7 +241,25 @@ async def generate_benchmark(
                         max_sub_queries=max_sub_queries,
                         max_tool_calls_per_query=max_tool_calls_per_query,
                         memory=memory,
+                        answer_mode=question.answer_mode,
                     )
+                except Exception as e:
+                    err = e
+            if err is not None:
+                record = EvalRecord(
+                    question_id=question.question_id,
+                    source=question.source,
+                    metric="error",
+                    score=0.0,
+                    error=f"{type(err).__name__}: {err}",
+                    error_kind=classify_generation_error(err),
+                    latency_s=t.elapsed_s,
+                    question=question.prompt,
+                    gold_answer=question.answer,
+                    graded=True,
+                )
+            else:
+                assert result is not None
                 record = EvalRecord(
                     question_id=question.question_id,
                     source=question.source,
@@ -232,18 +282,6 @@ async def generate_benchmark(
                         if result.tool_guard_stats is not None
                         else {}
                     ),
-                )
-            except Exception as e:
-                record = EvalRecord(
-                    question_id=question.question_id,
-                    source=question.source,
-                    metric="error",
-                    score=0.0,
-                    error=f"{type(e).__name__}: {e}",
-                    error_kind=classify_generation_error(e),
-                    question=question.prompt,
-                    gold_answer=question.answer,
-                    graded=True,
                 )
             if cost_lookup is not None:
                 record.cost_usd = cost_lookup(question.question_id)
@@ -271,6 +309,7 @@ async def grade_benchmark(
     concurrency: int = 8,
     cost_lookup: Callable[[str], float] | None = None,
     trajectory_logger: "TrajectoryLogger | None" = None,
+    frames_judge_fallback: bool = False,
 ) -> list[EvalRecord]:
     """Grade ``generate_benchmark``'s output. Independent concurrency from
     generation on purpose -- a judge call is cheap/fast relative to a full
@@ -298,7 +337,12 @@ async def grade_benchmark(
         async with semaphore:
             question = questions_by_id[record.question_id]
             try:
-                graded = await _grade(question, record.final_answer, judge)
+                graded = await _grade(
+                    question,
+                    record.final_answer,
+                    judge,
+                    frames_judge_fallback=frames_judge_fallback,
+                )
             except Exception as e:
                 # A grading failure (judge error, JudgeParseError) is infra,
                 # not the model's: excluded from scores, and the answer is
@@ -345,6 +389,7 @@ async def run_benchmark(
     memory: MemoryStrategy | None = None,
     cost_lookup: Callable[[str], float] | None = None,
     trajectory_logger: "TrajectoryLogger | None" = None,
+    frames_judge_fallback: bool = False,
 ) -> list[EvalRecord]:
     """Run every question through the pipeline and grade it -- a thin
     ``generate_benchmark`` + ``grade_benchmark`` wrapper (no resumption:
@@ -368,6 +413,7 @@ async def run_benchmark(
         concurrency=concurrency,
         cost_lookup=cost_lookup,
         trajectory_logger=trajectory_logger,
+        frames_judge_fallback=frames_judge_fallback,
     )
 
 
@@ -379,6 +425,9 @@ def records_to_df(records: list[EvalRecord]) -> pl.DataFrame:
                 "source": r.source,
                 "metric": r.metric,
                 "score": r.score,
+                "raw_score": r.raw_score,
+                "em_score": r.em_score,
+                "f1_score": r.f1_score,
                 "final_answer": r.final_answer,
                 "sub_questions": r.sub_questions,
                 "error": r.error,
@@ -444,3 +493,51 @@ def merge_for_regrade(
 def write_results(records: list[EvalRecord], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     records_to_df(records).write_parquet(path)
+
+
+def summarize_eval_records(
+    records: list[EvalRecord],
+    *,
+    milestone: str,
+    model_key: str,
+    benchmark: str,
+) -> pl.DataFrame:
+    """One summary.parquet row, with errors counted as ``evals/summary.py``
+    defines them (#13): ``score_mean_all`` -- the main number, also aliased
+    as ``score_mean`` -- scores model errors as 0 and excludes infra errors;
+    ``score_mean_ok`` excludes every error. Latency/cost means use the same
+    rows as ``score_mean_all``; ``cost_usd_total`` sums all spend.
+
+    ``score_mean_official`` applies aggregate-level [0, 1] clipping to the
+    signed ``raw_score`` values (OpenAI's official HealthBench metric), over
+    the same rows as ``score_mean_all``. ``n_ok`` counts error-free rows.
+    """
+    summary = summarize_results(records_to_df(records))
+    counted = [r for r in records if r.error is None or _error_kind(r) == "model"]
+    raw = [
+        0.0
+        if r.error is not None
+        else (r.raw_score if r.raw_score is not None else r.score)
+        for r in counted
+    ]
+    off_mean, off_lo, off_hi = aggregate_clipped_bootstrap_ci(raw)
+    return pl.DataFrame(
+        [
+            {
+                "milestone": milestone,
+                "model": model_key,
+                "benchmark": benchmark,
+                **summary,
+                "n_ok": sum(1 for r in records if r.error is None),
+                "score_mean_official": off_mean,
+                "score_official_ci_lo": off_lo,
+                "score_official_ci_hi": off_hi,
+            }
+        ]
+    )
+
+
+def _error_kind(record: EvalRecord) -> str:
+    """``error_kind`` of an errored record; files written before #13 have
+    none, and their errors count as "model" (same rule as evals/summary.py)."""
+    return record.error_kind or "model"

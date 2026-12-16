@@ -18,6 +18,7 @@ import polars as pl
 
 from mas_deepr.config import Settings
 from mas_deepr.data.hf import hf_file
+from mas_deepr.data.sampling import sample_items
 from mas_deepr.data.schema import Question, RubricCriterion
 
 _REPO_ID = "realliyifei/ResearchQA"
@@ -47,9 +48,15 @@ def _row_to_question(row: dict) -> Question:
     )
 
 
-def load_research_qa(settings: Settings, *, limit: int | None = None) -> list[Question]:
+def load_research_qa(
+    settings: Settings, *, limit: int | None = None, sample_seed: int | None = None
+) -> list[Question]:
     path = hf_file(settings, repo_id=_REPO_ID, filename=_FILENAME)
     df = pl.read_parquet(path)
-    if limit is not None:
-        df = df.head(limit)
-    return [_row_to_question(row) for row in df.iter_rows(named=True)]
+    questions = [_row_to_question(row) for row in df.iter_rows(named=True)]
+    return sample_items(
+        questions,
+        limit=limit,
+        seed=sample_seed,
+        stratum=lambda q: str(q.metadata.get("general_domain", "")),
+    )

@@ -57,6 +57,12 @@ class Settings(BaseSettings):
     # (see config/models.py's gpt-oss-20b-wandb entry and
     # docs/eval-architecture.md). Override via MAS_JUDGE_MODEL.
     judge_model: str = "gpt-oss-20b-wandb"
+    # Deterministic judge sampling (kept separate from policy llm_temperature /
+    # llm_seed so GRPO/SFT rollouts can stay diverse while judging stays
+    # deterministic). Set MAS_JUDGE_TEMPERATURE=null if using a model that
+    # rejects non-default temperature (e.g. gpt-5-mini).
+    judge_temperature: float | None = 0.0
+    judge_seed: int | None = None
 
     # LLM client resilience (llm/factory.py -- one place, applies to every
     # model: self-hosted, frontier, judge). Confirmed live 2026-09-20: a
@@ -99,6 +105,14 @@ class Settings(BaseSettings):
     eval_temperature: float = 0.7
     eval_top_p: float = 0.8
     eval_top_k: int = 20
+    # Explicit sampling overrides for every agent call, laid over the
+    # sampling profile above (they win when set). None = not sent (the
+    # profile's values, or the server default). Set them explicitly for
+    # evals; GRPO rollouts (rl/rollout.py) pin all three to None -- a seed
+    # would make every rollout of a group identical.
+    llm_temperature: float | None = None
+    llm_top_p: float | None = None
+    llm_seed: int | None = None
 
     # Tools -- served through the MCP tool backend (mcp_backend/), not
     # called in-process. SearXNG (search) + Crawl4AI (fetch) are the
@@ -108,7 +122,9 @@ class Settings(BaseSettings):
     tavily_api_key: str = Field(default="", validation_alias="TAVILY_API_KEY")
     search_max_results: int = 5
     fetch_timeout_s: float = 20.0
-    fetch_max_chars: int = 8000
+    # Page text sent to the model, links already removed. 5000 link-free chars
+    # held the gold answer on as many probe pages as 8000 with links (23/26).
+    fetch_max_chars: int = 5000
 
     # MCP server connection (the Browser's tools proxy through this, not
     # in-process calls -- see mcp_backend/server.py + tools/mcp_client.py)
@@ -177,6 +193,11 @@ class Settings(BaseSettings):
     #     that actually matters (multi-engine, deprioritize Google).
     pubmed_rate_per_sec: float = 2.0
     semantic_scholar_rate_per_sec: float = 0.9
+    # semantic_scholar_search returns S2 full-text passages; after this many
+    # failed S2 attempts, OpenAlex abstracts (free, no key). "none" = S2 only.
+    semantic_scholar_fallback: str = "openalex"
+    semantic_scholar_attempts: int = 4
+    openalex_api_key: str = Field(default="", validation_alias="OPENALEX_API_KEY")
     searxng_rate_per_min: float = 20.0
     # Wikipedia's REST API is a sanctioned, non-adversarial service (not
     # scraping) -- documented etiquette asks for serial requests, well
@@ -207,9 +228,16 @@ class Settings(BaseSettings):
     # a single Apple Silicon laptop (see the deployment checklist).
     crawl4ai_max_concurrent: int = 3
 
+    # Date shown to the agents: "today" (date of the run), an ISO date to fix
+    # it (reproducible evals), or "" for none.
+    prompt_date: str = "today"
+
     # Agent loop limits
     max_sub_queries: int = 4
-    max_tool_calls_per_query: int = 8
+    max_tool_calls_per_query: int = 8  # per Browser
+    # Per question, over all its Browsers (per pass). 10 = DR-Tulu's
+    # --max_tool_calls in RL and its inference default. None = no total.
+    max_tool_calls_total: int | None = Field(default=10, ge=1)
 
     # B1 token-budget guard (agents/context_budget.py): keeps every model
     # request under the served context window by shortening the oldest

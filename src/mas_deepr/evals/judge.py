@@ -15,10 +15,11 @@ reward signal.
 import json
 import logging
 import re
+from collections import Counter
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
-from agent_framework import Agent
+from agent_framework import Agent, ChatOptions
 
 from mas_deepr.config import ModelSpec, Settings
 from mas_deepr.data.schema import RubricCriterion
@@ -105,6 +106,15 @@ _EVOLVING_FINDINGS_CHARS = 1500
 _EVOLVING_ANSWER_CHARS = 2500
 
 
+def judge_sampling_options(settings: Settings) -> dict[str, float | int]:
+    """Only judge sampling options that are explicitly set (never sends None)."""
+    options: dict[str, float | int | None] = {
+        "temperature": settings.judge_temperature,
+        "seed": settings.judge_seed,
+    }
+    return {k: v for k, v in options.items() if v is not None}
+
+
 class JudgeParseError(ValueError):
     """The judge's reply held no JSON of the expected shape (#12). Raised
     instead of silently scoring 0; ``raw`` keeps the reply for logging."""
@@ -119,7 +129,12 @@ class JudgeClient:
     used by the research pipeline, so judge calls are logged identically."""
 
     def __init__(
-        self, *, spec: ModelSpec, settings: Settings, tracker: TelemetryTracker
+        self,
+        *,
+        spec: ModelSpec,
+        settings: Settings,
+        tracker: TelemetryTracker,
+        raise_on_parse_error: bool = False,
     ) -> None:
         client = build_chat_client(spec, settings)
         self._agent = Agent(
@@ -129,12 +144,18 @@ class JudgeClient:
         )
         self._spec = spec
         self._tracker = tracker
+        self._sampling = judge_sampling_options(settings)
+        self._raise_on_parse_error = raise_on_parse_error
+        self.parse_failures: Counter[str] = Counter()
 
     async def _run(self, prompt: str, *, question_id: str) -> str:
+        options: ChatOptions | None = (
+            cast(ChatOptions, dict(self._sampling)) if self._sampling else None
+        )
         failure: Exception | None = None
         with Timer() as t:
             try:
-                resp = await self._agent.run(prompt)
+                resp = await self._agent.run(prompt, options=options)
             except Exception as e:
                 failure = e
         if failure is not None:
@@ -162,11 +183,18 @@ class JudgeClient:
         return resp.text or ""
 
     async def _run_parsed[T](
-        self, prompt: str, *, question_id: str, parse: Callable[[str], T]
+        self,
+        prompt: str,
+        *,
+        question_id: str,
+        kind: str,
+        parse: Callable[[str], T],
     ) -> T:
         """Run the judge and parse its JSON; on a parse failure retry once
-        with "Return only the JSON". A second failure logs the first 500
-        chars of the reply and raises ``JudgeParseError`` (#12)."""
+        with "Return only the JSON". A second failure is counted in
+        ``parse_failures[kind]``, logs the first 500 chars of the reply and
+        raises ``JudgeParseError`` (#12) -- callers decide whether that
+        becomes an error or a conservative default."""
         out = await self._run(prompt, question_id=question_id)
         try:
             return parse(out)
@@ -176,12 +204,20 @@ class JudgeClient:
         try:
             return parse(out)
         except JudgeParseError as e:
+            self.parse_failures[kind] += 1
             logger.warning(
-                "judge reply unparseable after retry question_id=%s: %r",
+                "judge parse failure kind=%s question_id=%s (after retry): %r",
+                kind,
                 question_id,
                 out[:500],
             )
             raise JudgeParseError(str(e), raw=out) from e
+
+    def _record_parse_failure(self, kind: str, *, question_id: str) -> None:
+        self.parse_failures[kind] += 1
+        logger.warning("judge parse failure kind=%s question_id=%s", kind, question_id)
+        if self._raise_on_parse_error:
+            raise JudgeParseError(f"Unparseable {kind} judge response")
 
     async def grade_browsecomp(
         self, *, question: str, correct_answer: str, response: str, question_id: str
@@ -193,7 +229,10 @@ class JudgeClient:
         # Last match, not first: the grader template's verdict line comes
         # after ``reasoning``, which could itself echo the word "correct:".
         matches = re.findall(r"correct:\s*(yes|no)", out.lower())
-        return bool(matches and matches[-1] == "yes")
+        if not matches:
+            self._record_parse_failure("browsecomp", question_id=question_id)
+            return False
+        return matches[-1] == "yes"
 
     async def grade_research_rubrics(
         self,
@@ -218,6 +257,7 @@ class JudgeClient:
         verdicts = await self._run_parsed(
             judge_prompt,
             question_id=question_id,
+            kind="rubrics",
             parse=lambda out: _parse_rubric_verdicts(out, num_criteria=len(rubrics)),
         )
         score = _weighted_rubric_score(rubrics, verdicts)
@@ -257,9 +297,12 @@ class JudgeClient:
             return await self._run_parsed(
                 judge_prompt,
                 question_id=question_id,
+                kind="hallucination",
                 parse=_parse_hallucination_verdict,
             )
         except JudgeParseError:
+            if self._raise_on_parse_error:
+                raise
             return None
 
     async def generate_evolving_rubrics(
@@ -303,16 +346,22 @@ class JudgeClient:
             return await self._run_parsed(
                 judge_prompt,
                 question_id=question_id,
+                kind="evolving_rubrics",
                 parse=lambda out: _parse_evolving_rubrics(out, max_new=max_new),
             )
         except JudgeParseError:
+            if self._raise_on_parse_error:
+                raise
             return None
 
 
 def _weighted_rubric_score(
-    rubrics: list[RubricCriterion], verdicts: list[bool]
+    rubrics: list[RubricCriterion],
+    verdicts: list[bool],
+    *,
+    clamp_negative: bool = True,
 ) -> float:
-    """Weighted-compliance score in [0, 1], signed-weight aware.
+    """Weighted-compliance score in [0, 1] (or signed when ``clamp_negative=False``).
 
     Denominator is the sum of *positive-weight* criteria only, not all
     criteria -- matching OpenAI's own HealthBench reference implementation
@@ -327,16 +376,14 @@ def _weighted_rubric_score(
     ``sum(r.weight for r in rubrics)`` -- unchanged output for those
     sources.
 
-    Clamped at 0 (OpenAI's own pipeline clips at the aggregate-mean level
-    instead of per-example, but mas-deepr's ``EvalRecord.score`` is
-    consumed per-question by bootstrap_ci/accuracy-percentage plots/W&B
-    metrics that all assume each individual score is already in [0, 1]):
-    a response that triggers mostly undesirable criteria scores 0 (as bad
-    as it gets), not a confusing negative "accuracy."
+    By default clamps at 0 per example so ``EvalRecord.score`` stays in
+    [0, 1] for plots/GRPO; pass ``clamp_negative=False`` to retain signed
+    scores for aggregate-level HealthBench clipping.
     """
     total_weight = sum(r.weight for r in rubrics if r.weight > 0) or 1.0
     achieved_weight = sum(r.weight for r, v in zip(rubrics, verdicts, strict=True) if v)
-    return max(0.0, achieved_weight / total_weight)
+    raw = achieved_weight / total_weight
+    return max(0.0, raw) if clamp_negative else raw
 
 
 def _extract_json(raw: str, *, expect: type, validate: Callable[[Any], bool]) -> Any:

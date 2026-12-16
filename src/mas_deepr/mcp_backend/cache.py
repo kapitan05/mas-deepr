@@ -15,7 +15,7 @@ import inspect
 import json
 import sqlite3
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Collection, Iterable
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -23,38 +23,83 @@ from mas_deepr.tools.cache import WebCache
 
 F = TypeVar("F", bound=Callable[..., Awaitable[Any]])
 
+# Providers that never raise return these inline on failure. Caching one
+# would turn a transient error (timeout, Cloudflare page, 5xx) into a
+# permanent answer for that URL/query in every later run.
+FAILURE_PREFIXES = ("[fetch_failed:",)
 
-# Failure markers providers return as normal strings (crawl4ai_fetch's
-# never-raise convention) -- mostly transient (browser crashes, timeouts).
-_FAILURE_PREFIXES = ("[fetch_failed",)
+
+def is_failure(result: object) -> bool:
+    return isinstance(result, str) and result.startswith(FAILURE_PREFIXES)
 
 
 def should_cache(result: Any) -> bool:
     """Whether a provider result is worth keeping forever (#9).
 
-    Not cached: ``"[fetch_failed..."`` strings (transient failures used to
-    become permanent), whitespace-only strings (blank pages) and empty lists
-    (an empty search is often a provider hiccup or rate limit, and caching
-    it pins the miss). Everything else is cached exactly as before."""
-    if isinstance(result, str) and (
-        result.startswith(_FAILURE_PREFIXES) or not result.strip()
-    ):
+    Not cached: failure markers (``is_failure`` -- transient failures used
+    to become permanent), whitespace-only strings (blank pages) and empty
+    lists (an empty search is often a provider hiccup or rate limit, and
+    caching it pins the miss). Everything else is cached exactly as before."""
+    if is_failure(result) or (isinstance(result, str) and not result.strip()):
         return False
     return not (isinstance(result, list) and not result)
 
 
-def cached(kind: str, cache: WebCache) -> Callable[[F], F]:
+def cached(
+    kind: str,
+    cache: WebCache,
+    *,
+    key_params: Collection[str] | None = None,
+) -> Callable[[F], F]:
     """Decorator: cache an async provider function's result in ``cache``,
-    keyed by ``kind`` + its bound arguments (signature-normalized)."""
+    keyed by ``kind`` + its bound arguments (signature-normalized).
+
+    When ``key_params`` is set, only those parameter names are hashed into the
+    cache key -- operational/secret bindings on a ``functools.partial`` (such
+    as ``api_key``, ``base_url``, ``rate_per_sec``, ``timeout_s``) must be
+    excluded so rotating keys or tuning limits does not invalidate the cache.
+    """
 
     def decorator(func: F) -> F:
         sig = inspect.signature(func)
+        has_varkw = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+        allowed: frozenset[str] | None = None
+        if key_params is not None:
+            allowed = frozenset(key_params)
+            if not has_varkw:
+                unknown = allowed - set(sig.parameters)
+                if unknown:
+                    raise ValueError(
+                        f"cached({kind!r}): unknown key_params {sorted(unknown)}"
+                    )
 
         @functools.wraps(func)
         async def wrapper(*args: Any, **kwargs: Any) -> Any:
             bound = sig.bind_partial(*args, **kwargs)
             bound.apply_defaults()
-            key = cache.make_key(kind, **bound.arguments)
+            if allowed is None:
+                params: dict[str, Any] = dict(bound.arguments)
+            elif has_varkw:
+                params = {}
+                for k, v in bound.arguments.items():
+                    param = sig.parameters.get(k)
+                    if k in allowed or (
+                        param is not None
+                        and param.kind == inspect.Parameter.VAR_POSITIONAL
+                    ):
+                        params[k] = v
+                    elif (
+                        param is not None
+                        and param.kind == inspect.Parameter.VAR_KEYWORD
+                    ):
+                        params.update(
+                            {kw_k: kw_v for kw_k, kw_v in v.items() if kw_k in allowed}
+                        )
+            else:
+                params = {k: v for k, v in bound.arguments.items() if k in allowed}
+            key = cache.make_key(kind, **params)
             hit = cache.get(key)
             if hit is not None:
                 return hit["value"]
