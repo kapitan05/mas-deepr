@@ -34,6 +34,15 @@ from mas_deepr.tools.cache import WebCache
 logger = logging.getLogger(__name__)
 
 
+# Cache kind for fetch_page results; bumped whenever what fetch returns for
+# the same page changes, so stale rows are never served:
+#   "fetch"    -> raw markdown, boilerplate first (#6)
+#   "fetch_v2" -> pruned text, but link URLs kept and cut at max_chars
+#                 before they could be stripped
+STALE_FETCH_KINDS = ("fetch", "fetch_v2")
+FETCH_CACHE_KIND = "fetch_v3"
+
+
 def build_server(settings: Settings) -> FastMCP:
     """Construct the FastMCP app for one ``Settings`` configuration.
 
@@ -49,10 +58,9 @@ def build_server(settings: Settings) -> FastMCP:
             "searxng", max_rate=settings.searxng_rate_per_min, time_period=60.0
         )(functools.partial(searxng.search, base_url=settings.searxng_base_url))
     )
-    # "fetch_v2": rows under the old "fetch" kind hold raw-markdown
-    # boilerplate (#6) and must never be served again;
+    # Rows under older kinds are never served again (FETCH_CACHE_KIND);
     # scripts/clean_mcp_cache.py --drop-old-fetch removes them.
-    _fetch = cached("fetch_v2", cache)(
+    _fetch = cached(FETCH_CACHE_KIND, cache)(
         concurrency_limited(
             "crawl4ai", max_concurrent=settings.crawl4ai_max_concurrent
         )(crawl4ai_fetch.fetch)
