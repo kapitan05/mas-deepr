@@ -15,6 +15,7 @@ how many concurrent callers (GRPO rollouts, parallel questions) are
 queued behind it.
 """
 
+import html
 import logging
 import re
 
@@ -61,8 +62,8 @@ async def _wikipedia_get(query: str, max_results: int) -> dict:
 def _strip_html(text: str) -> str:
     """MediaWiki wraps matched terms in the excerpt with <span
     class="searchmatch">...</span> -- strip it, the Browser wants plain
-    text, not markup."""
-    return re.sub(r"<[^>]+>", "", text)
+    text, not markup. Entities too: ``Trier&#039;s`` -> ``Trier's``."""
+    return html.unescape(re.sub(r"<[^>]+>", "", text))
 
 
 async def search(query: str, *, max_results: int) -> list[dict[str, str]]:

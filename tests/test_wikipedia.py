@@ -21,7 +21,8 @@ async def test_wikipedia_search_normalizes_hits_and_strips_html() -> None:
                         "key": "Reinforcement_learning",
                         "title": "Reinforcement learning",
                         "excerpt": (
-                            'In machine <span class="searchmatch">learning</span>...'
+                            'In machine <span class="searchmatch">learning</span>'
+                            " &quot;RL&quot;..."
                         ),
                         "description": "Field of machine learning",
                     }
@@ -36,7 +37,7 @@ async def test_wikipedia_search_normalizes_hits_and_strips_html() -> None:
         {
             "title": "Reinforcement learning",
             "url": "https://en.wikipedia.org/wiki/Reinforcement_learning",
-            "snippet": "In machine learning...",
+            "snippet": 'In machine learning "RL"...',
         }
     ]
 
