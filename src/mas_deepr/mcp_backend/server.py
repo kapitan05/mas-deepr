@@ -39,6 +39,8 @@ logger = logging.getLogger(__name__)
 #   "fetch"    -> raw markdown, boilerplate first (#6)
 #   "fetch_v2" -> pruned text, but link URLs kept and cut at max_chars
 #                 before they could be stripped
+#   "fetch_v3" -> link-free pruned text (crawl4ai ignore_links/ignore_images);
+#                 empty, bot-check and missing-Wikipedia pages are failures
 STALE_FETCH_KINDS = ("fetch", "fetch_v2")
 FETCH_CACHE_KIND = "fetch_v3"
 
@@ -53,47 +55,45 @@ def build_server(settings: Settings) -> FastMCP:
     """
     cache = WebCache(settings.cache_db)
 
-    _search = cached("search", cache)(
+    _search = cached("search", cache, key_params=("query", "max_results"))(
         rate_limited(
             "searxng", max_rate=settings.searxng_rate_per_min, time_period=60.0
         )(functools.partial(searxng.search, base_url=settings.searxng_base_url))
     )
     # Rows under older kinds are never served again (FETCH_CACHE_KIND);
     # scripts/clean_mcp_cache.py --drop-old-fetch removes them.
-    _fetch = cached(FETCH_CACHE_KIND, cache)(
+    _fetch = cached(FETCH_CACHE_KIND, cache, key_params=("url", "max_chars"))(
         concurrency_limited(
             "crawl4ai", max_concurrent=settings.crawl4ai_max_concurrent
         )(crawl4ai_fetch.fetch)
     )
-    _s2 = cached("s2", cache)(
-        # One call per 1/rate seconds with NO burst (#19): AsyncLimiter's
-        # max_rate is the bucket capacity, so capacity 1 over a 1/rate
-        # period paces calls evenly (the old (rate*10, 10 s) bucket let 9
-        # calls through at once and S2 answered with 429s). Concurrency 1
-        # on top, so a slow call never overlaps the next. 429s that still
-        # happen are retried with backoff inside semantic_scholar._s2_get.
-        rate_limited(
-            "semantic_scholar",
-            max_rate=1,
-            time_period=1.0 / settings.semantic_scholar_rate_per_sec,
-        )(
-            concurrency_limited("semantic_scholar", max_concurrent=1)(
-                functools.partial(
-                    semantic_scholar.search,
-                    api_key=settings.semantic_scholar_api_key or None,
-                )
-            )
+    _s2 = cached("s2_passages", cache, key_params=("query", "max_results"))(
+        # Pacing lives inside the provider: every HTTP attempt (retries
+        # included) takes a token from a burst-free bucket (capacity 1, one
+        # token per 1/rate s). The previous (rate*10 per 10 s) bucket let ~9
+        # calls out at once after any idle gap, while a keyed S2 account
+        # allows 1 req/s -> burst 429s. See semantic_scholar._s2_get.
+        # S2 often 429s even when paced, so after a few attempts the call
+        # is served by OpenAlex (semantic_scholar.search_with_fallback).
+        functools.partial(
+            semantic_scholar.search_with_fallback,
+            api_key=settings.semantic_scholar_api_key or None,
+            rate_per_sec=settings.semantic_scholar_rate_per_sec,
+            attempts=settings.semantic_scholar_attempts,
+            fallback=settings.semantic_scholar_fallback,
+            openalex_api_key=settings.openalex_api_key or None,
         )
     )
-    _pubmed = cached("pubmed", cache)(
-        rate_limited("pubmed", max_rate=settings.pubmed_rate_per_sec)(pubmed.search)
+    # Paced per HTTP request inside the provider (a search is two requests).
+    _pubmed = cached("pubmed_abstracts", cache, key_params=("query", "max_results"))(
+        functools.partial(pubmed.search, rate_per_sec=settings.pubmed_rate_per_sec)
     )
-    _wikipedia = cached("wikipedia", cache)(
+    _wikipedia = cached("wikipedia", cache, key_params=("query", "max_results"))(
         rate_limited("wikipedia", max_rate=settings.wikipedia_rate_per_sec)(
             wikipedia.search
         )
     )
-    _tavily = cached("tavily", cache)(
+    _tavily = cached("tavily", cache, key_params=("query", "max_results"))(
         rate_limited("tavily", max_rate=settings.tavily_rate_per_min, time_period=60.0)(
             functools.partial(tavily.search, api_key=settings.tavily_api_key)
         )
@@ -142,7 +142,7 @@ def build_server(settings: Settings) -> FastMCP:
     @mcp.tool
     async def fetch_page(
         url: Annotated[str, "The absolute URL to fetch."],
-        max_chars: Annotated[int, "Truncate extracted text to this many chars."] = 8000,
+        max_chars: Annotated[int, "Truncate extracted text to this many chars."] = 5000,
         timeout_s: Annotated[float, "Per-page timeout in seconds."] = 20.0,
     ) -> str:
         """Fetch a web page (Crawl4AI) and return cleaned main-text content."""
@@ -151,9 +151,10 @@ def build_server(settings: Settings) -> FastMCP:
     @mcp.tool
     async def semantic_scholar_search(
         query: Annotated[str, "Academic search query."],
-        max_results: Annotated[int, "Max papers to return."] = 5,
+        max_results: Annotated[int, "Max passages to return."] = 5,
     ) -> list[dict[str, str]]:
-        """Search academic papers via Semantic Scholar (free)."""
+        """Search inside academic papers (Semantic Scholar) and return matching
+        passages; abstracts from OpenAlex if S2 is rate-limited."""
         return await _s2(query, max_results=max_results)
 
     @mcp.tool
@@ -161,7 +162,7 @@ def build_server(settings: Settings) -> FastMCP:
         query: Annotated[str, "Biomedical search query."],
         max_results: Annotated[int, "Max results to return."] = 5,
     ) -> list[dict[str, str]]:
-        """Search biomedical literature via PubMed (free, no key required)."""
+        """Search biomedical literature via PubMed; returns abstracts (free)."""
         return await _pubmed(query, max_results=max_results)
 
     @mcp.tool

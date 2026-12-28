@@ -184,3 +184,58 @@ async def test_error_record_still_reports_cost(
     records = await run_benchmark(_FAKE_PIPELINE, [q], cost_lookup=lambda qid: 0.005)
     assert records[0].metric == "error"
     assert records[0].cost_usd == 0.005
+
+
+def test_question_answer_mode_dispatch() -> None:
+    for source in ("frames", "browsecomp", "musique", "hotpotqa"):
+        q = Question(
+            question_id=source, source=source, split="test", prompt="p", answer="a"
+        )
+        assert q.answer_mode == "short_form"
+
+    for source in ("research_qa", "health_bench", "research_rubrics"):
+        q = Question(
+            question_id=source,
+            source=source,
+            split="test",
+            prompt="p",
+            rubrics=[RubricCriterion(criterion="c", weight=1.0, axis="a")],
+        )
+        assert q.answer_mode == "long_form"
+
+
+@pytest.mark.asyncio
+async def test_generate_benchmark_passes_question_answer_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen_modes: dict[str, object] = {}
+
+    async def recording_run_pipeline(
+        pipeline: object, question: str, *, question_id: str, **kwargs: Any
+    ) -> PipelineResult:
+        seen_modes[question_id] = kwargs.get("answer_mode")
+        return PipelineResult(
+            question_id=question_id,
+            question=question,
+            sub_questions=["s"],
+            findings=["f"],
+            final_answer="Paris",
+        )
+
+    monkeypatch.setattr(runner_module, "run_pipeline", recording_run_pipeline)
+    short_q = Question(
+        question_id="f1", source="frames", split="test", prompt="p", answer="Paris"
+    )
+    long_q = Question(
+        question_id="r1",
+        source="research_qa",
+        split="test",
+        prompt="p",
+        rubrics=[RubricCriterion(criterion="c", weight=1.0, axis="a")],
+    )
+    await run_benchmark(
+        _FAKE_PIPELINE,
+        [short_q, long_q],
+        judge=cast(JudgeClient, _FakeJudge()),
+    )
+    assert seen_modes == {"f1": "short_form", "r1": "long_form"}

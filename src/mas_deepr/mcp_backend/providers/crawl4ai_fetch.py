@@ -10,6 +10,7 @@ wherever the MCP server process runs -- a deploy-time step, not something
 ``uv sync`` provides on its own (see docs/running-phase-1.md).
 """
 
+import asyncio
 import logging
 import re
 from urllib.parse import urlparse
@@ -20,14 +21,74 @@ from crawl4ai.markdown_generation_strategy import DefaultMarkdownGenerator
 
 logger = logging.getLogger(__name__)
 
+# Bot-check interstitials that Crawl4AI reports as success (PubMed/PMC served
+# one for 6 of 133 fetches in a 50-question run). Only short pages are tested,
+# so an article that merely mentions one of these phrases is kept.
+_BOT_CHECK = re.compile(
+    r"checking your browser|just a moment\.\.\.|verify (?:that )?you are (?:a )?human"
+    r"|enable javascript and cookies|captcha",
+    re.IGNORECASE,
+)
+_BOT_CHECK_MAX_CHARS = 1000
+
 _BROWSER_CONFIG = BrowserConfig(headless=True, verbose=False)
+
+# One Chromium per MCP server process, started on first fetch and shared by
+# every later call (``arun`` opens its own page, so concurrent calls are
+# fine; ``concurrency_limited`` in server.py caps them). Starting a browser
+# per call cost seconds and a process each time.
+_crawler: AsyncWebCrawler | None = None
+_crawler_lock = asyncio.Lock()
+
+
+async def _get_crawler() -> AsyncWebCrawler:
+    global _crawler
+    async with _crawler_lock:
+        if _crawler is None:
+            crawler = AsyncWebCrawler(config=_BROWSER_CONFIG)
+            await crawler.__aenter__()
+            _crawler = crawler
+        return _crawler
+
+
+async def close_crawler() -> None:
+    """Close the shared browser; the next fetch starts a new one."""
+    global _crawler
+    async with _crawler_lock:
+        crawler, _crawler = _crawler, None
+    if crawler is not None:
+        try:
+            await crawler.__aexit__(None, None, None)
+        except Exception as e:  # a dead browser may fail to close
+            logger.warning("crawl4ai close failed: %s: %s", type(e).__name__, e)
+
+
+def _page_text(markdown: object) -> str:
+    """Pruned text (``fit_markdown``) when the filter produced some, else the
+    raw markdown. ``str(result.markdown)`` is the raw, unpruned page."""
+    fit = getattr(markdown, "fit_markdown", None)
+    if isinstance(fit, str) and fit.strip():
+        return fit
+    raw = getattr(markdown, "raw_markdown", None)
+    return raw if isinstance(raw, str) else str(markdown or "")
+
+
+def _unusable_reason(text: str) -> str | None:
+    """Why a "successful" page carries no evidence, or ``None`` if it may."""
+    body = text.strip()
+    if not body:
+        return "empty page"
+    if len(body) <= _BOT_CHECK_MAX_CHARS and _BOT_CHECK.search(body):
+        return "blocked by bot check"
+    return None
 
 
 async def fetch(url: str, *, timeout_s: float, max_chars: int) -> str:
     """Fetch a URL via a headless browser and return cleaned markdown text,
     truncated to ``max_chars``.
 
-    Never raises -- a failed fetch (bad URL, timeout, render error) returns
+    Never raises -- a failed fetch (bad URL, timeout, render error, bot-check
+    or empty page) returns
     an inline ``"[fetch_failed: ...]"`` marker, mirroring the convention
     the pre-MCP ``tools/fetch.py`` already established, so one bad URL
     doesn't abort the agent loop.
@@ -37,16 +98,21 @@ async def fetch(url: str, *, timeout_s: float, max_chars: int) -> str:
         cache_mode=CacheMode.BYPASS,
         page_timeout=int(timeout_s * 1000),
         markdown_generator=DefaultMarkdownGenerator(
-            content_filter=PruningContentFilter()
+            content_filter=PruningContentFilter(),
+            # Link targets were ~31% of the fetched characters and the model
+            # gets its URLs from the search tools (DR-Tulu: ignore_links=True).
+            options={"ignore_links": True, "ignore_images": True},
         ),
     )
     try:
-        async with AsyncWebCrawler(config=_BROWSER_CONFIG) as crawler:
-            result = await crawler.arun(url=url, config=run_config)
+        crawler = await _get_crawler()
+        result = await crawler.arun(url=url, config=run_config)
     except Exception as e:
         logger.warning(
             "crawl4ai_fetch failed url=%s error=%s: %s", url, type(e).__name__, e
         )
+        # the browser may be dead: start a fresh one on the next call
+        await close_crawler()
         return f"[fetch_failed: {type(e).__name__}: {e}]"[:max_chars]
 
     if not result.success:
@@ -55,50 +121,16 @@ async def fetch(url: str, *, timeout_s: float, max_chars: int) -> str:
         )
         return f"[fetch_failed: {result.error_message}]"[:max_chars]
 
-    # Links stripped BEFORE the cut, so the freed space holds article text.
-    text = strip_links(_markdown_text(result.markdown))
-    if not text.strip():
-        # Whitespace-only used to pass as a successful page (and be cached).
-        logger.warning("crawl4ai_fetch empty page url=%s", url)
-        return "[fetch_failed: empty page]"[:max_chars]
+    text = _page_text(result.markdown)
+    if reason := _unusable_reason(text):
+        logger.warning("crawl4ai_fetch unusable url=%s reason=%s", url, reason)
+        return f"[fetch_failed: {reason}]"[:max_chars]
     if _is_missing_wikipedia_article(url, text):
         logger.info("crawl4ai_fetch no wikipedia article url=%s", url)
         return _NO_WIKI_ARTICLE[:max_chars]
     text = text[:max_chars]
     logger.info("crawl4ai_fetch ok url=%s chars=%d", url, len(text))
     return text
-
-
-# Markdown link parts. URLs may hold escaped characters (``\(``) and one
-# level of parentheses (``Crewe_(town)``); titles may hold unescaped quotes.
-_URL = r"(?:[^()\s\\]|\\.|\((?:[^()\s\\]|\\.)*\))*"
-_TITLE = r'(?:\s+"[^\n]*?")?'
-_IMAGE = re.compile(r"!\[[^\]]*\]\(" + _URL + _TITLE + r"\)")
-# Wikipedia footnote markers: [[1]](url#cite_note-1), [[note 1]](...).
-_FOOTNOTE = re.compile(r"\[\[[^\[\]\n]{1,24}\]\]\(" + _URL + _TITLE + r"\)")
-# [text](url "title"); text may contain one level of [...] -- which is how
-# links nested in link text (Wikipedia map captions) look before the inner
-# ones are stripped on the next pass.
-_LINK = re.compile(r"\[((?:[^\[\]\\]|\\.|\[[^\[\]]*\])*)\]\(" + _URL + _TITLE + r"\)")
-_EMPTY_BRACKETS = re.compile(r"\[\s*\]")
-
-
-def strip_links(markdown: str) -> str:
-    """Markdown with link URLs removed, link text kept; images and
-    footnote markers dropped.
-
-    Checked against v5's 1,579 real fetch results: link markup was about
-    half of every Wikipedia result (median 8,000 chars -> about 4,000 after
-    stripping, with the same article text), crowding the article out of
-    ``max_chars``."""
-    markdown = _IMAGE.sub("", markdown)
-    markdown = _FOOTNOTE.sub("", markdown)
-    for _ in range(3):  # nested links: the inner ones go on the next pass
-        stripped = _LINK.sub(r"\1", markdown)
-        if stripped == markdown:
-            break
-        markdown = stripped
-    return _EMPTY_BRACKETS.sub("", markdown)
 
 
 _NO_WIKI_ARTICLE = (
@@ -115,20 +147,3 @@ def _is_missing_wikipedia_article(url: str, text: str) -> bool:
     return host.endswith("wikipedia.org") and (
         "does not have an article with this exact name" in text
     )
-
-
-def _markdown_text(markdown: object) -> str:
-    """The pruned page text: ``fit_markdown`` (PruningContentFilter's
-    output), falling back to ``raw_markdown``. ``str(result.markdown)`` is
-    the raw page -- nav menus and boilerplate first -- so on long pages the
-    article body never made it into ``max_chars`` (#6). None/empty -> "".
-    """
-    if markdown is None:
-        return ""
-    fit = getattr(markdown, "fit_markdown", None)
-    if fit:
-        return str(fit)
-    raw = getattr(markdown, "raw_markdown", None)
-    if raw:
-        return str(raw)
-    return markdown if isinstance(markdown, str) else ""

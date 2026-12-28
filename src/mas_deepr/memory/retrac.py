@@ -28,8 +28,22 @@ JSON object, no prose before or after.
 class TrajectoryCompressionStrategy:
     name = "retrac"
 
-    def __init__(self, max_passes: int = 4) -> None:
+    def __init__(self, max_passes: int = 4, stop_when_stable: bool = True) -> None:
         self.max_passes = max_passes
+        self.stop_when_stable = stop_when_stable
+
+    def converged(self, prior_passes: list[PassRecord]) -> bool:
+        """True when the last two passes gave the same answer (whitespace and
+        case ignored): a further pass would re-verify the same hypothesis at
+        the cost of a full Manager -> Browser* -> Synthesizer round."""
+        if not self.stop_when_stable or len(prior_passes) < 2:
+            return False
+
+        def norm(text: str) -> str:
+            return " ".join(text.split()).casefold()
+
+        last, prev = prior_passes[-1].final_answer, prior_passes[-2].final_answer
+        return bool(norm(last)) and norm(last) == norm(prev)
 
     async def prepare_pass(
         self, *, question: str, prior_passes: list[PassRecord], pass_index: int

@@ -39,7 +39,7 @@ def test_summary_row_reports_both_scores_and_error_kinds() -> None:
         _rec(0.0, "APITimeoutError: x", "model"),
         _rec(0.0, "JudgeParseError: y", "infra"),
     ]
-    row = module._summary_row(
+    row = module.summarize_eval_records(
         records, milestone="m", model_key="k", benchmark="frames"
     ).row(0, named=True)
     assert row["score_mean_all"] == pytest.approx(0.5)

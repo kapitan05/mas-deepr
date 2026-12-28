@@ -29,6 +29,8 @@ class WandbSink:
         run_name: str,
         config: dict[str, Any] | None = None,
         disabled: bool = False,
+        job_type: str | None = None,
+        group: str | None = None,
     ) -> None:
         self._run: Any | None = None
         if not wandb_enabled(disabled=disabled):
@@ -41,6 +43,8 @@ class WandbSink:
             id=run_name,
             resume="allow",
             config=config or {},
+            job_type=job_type,
+            group=group,
         )
 
     def log_summary(self, metrics: dict[str, float]) -> None:

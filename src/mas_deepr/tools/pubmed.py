@@ -20,7 +20,7 @@ def make_pubmed_tool(
         name="pubmed_search",
         description=(
             "Search biomedical literature via PubMed and return titles, "
-            "URLs, and authors/year."
+            "URLs, authors/year, and abstracts."
         ),
     )
     async def pubmed_search_tool(

@@ -38,6 +38,8 @@ def _tool_call_choice(*, n: int) -> Choice:
 
 def test_single_tool_call_gets_the_choice_attached() -> None:
     client = object.__new__(TrainableOpenAIChatCompletionClient)
+    # __init__ is skipped; set what agent-framework-openai>=1.15 reads
+    client.response_parser = None
     choice = _tool_call_choice(n=1)
     contents = TrainableOpenAIChatCompletionClient._parse_tool_calls_from_openai(
         client, choice
@@ -53,6 +55,8 @@ def test_parallel_tool_calls_fall_back_to_stock_behavior() -> None:
     Falls back to MAF's stock (undiscovered-Choice) behavior, not a crash
     or a wrong attribution."""
     client = object.__new__(TrainableOpenAIChatCompletionClient)
+    # __init__ is skipped; set what agent-framework-openai>=1.15 reads
+    client.response_parser = None
     choice = _tool_call_choice(n=2)
     contents = TrainableOpenAIChatCompletionClient._parse_tool_calls_from_openai(
         client, choice
@@ -63,6 +67,8 @@ def test_parallel_tool_calls_fall_back_to_stock_behavior() -> None:
 
 def test_no_tool_calls_returns_empty() -> None:
     client = object.__new__(TrainableOpenAIChatCompletionClient)
+    # __init__ is skipped; set what agent-framework-openai>=1.15 reads
+    client.response_parser = None
     message = ChatCompletionMessage(role="assistant", content="hi", tool_calls=None)
     choice = Choice(finish_reason="stop", index=0, message=message)
     contents = TrainableOpenAIChatCompletionClient._parse_tool_calls_from_openai(
@@ -97,6 +103,8 @@ def test_parse_response_copies_prompt_token_ids_onto_the_choice() -> None:
     is top-level on ChatCompletion, token_ids is per-choice; only the
     latter survived MAF's own parsing)."""
     client = object.__new__(TrainableOpenAIChatCompletionClient)
+    # __init__ is skipped; set what agent-framework-openai>=1.15 reads
+    client.response_parser = None
     response = _chat_completion(prompt_token_ids=[1, 2, 3])
 
     chat_response = TrainableOpenAIChatCompletionClient._parse_response_from_openai(
@@ -118,6 +126,8 @@ def test_parse_response_no_prompt_token_ids_does_not_crash() -> None:
     capture_logprobs=False callers that never request it) must not raise --
     this client is also used wherever the stock one would be."""
     client = object.__new__(TrainableOpenAIChatCompletionClient)
+    # __init__ is skipped; set what agent-framework-openai>=1.15 reads
+    client.response_parser = None
     response = _chat_completion(prompt_token_ids=None)
 
     chat_response = TrainableOpenAIChatCompletionClient._parse_response_from_openai(

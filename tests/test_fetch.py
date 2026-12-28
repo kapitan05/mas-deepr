@@ -7,12 +7,30 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from mas_deepr.mcp_backend.providers import crawl4ai_fetch
 from mas_deepr.mcp_backend.providers.crawl4ai_fetch import fetch
+
+
+@pytest.fixture(autouse=True)
+def _fresh_crawler() -> Any:
+    """The shared browser is module state; each test starts without one."""
+    crawl4ai_fetch._crawler = None
+    yield
+    crawl4ai_fetch._crawler = None
+
+
+class _FakeMarkdown:
+    def __init__(self, raw: str, fit: str) -> None:
+        self.raw_markdown = raw
+        self.fit_markdown = fit
+
+    def __str__(self) -> str:
+        return self.raw_markdown
 
 
 class _FakeResult:
     def __init__(
-        self, *, success: bool, markdown: str = "", error_message: str = ""
+        self, *, success: bool, markdown: Any = "", error_message: str = ""
     ) -> None:
         self.success = success
         self.markdown = markdown
@@ -76,18 +94,6 @@ async def test_fetch_exception_does_not_raise() -> None:
     assert "fetch_failed" in text
 
 
-class _FakeMarkdown:
-    """crawl4ai's MarkdownGenerationResult: str() is raw_markdown, the
-    PruningContentFilter output is .fit_markdown."""
-
-    def __init__(self, raw_markdown: str, fit_markdown: str) -> None:
-        self.raw_markdown = raw_markdown
-        self.fit_markdown = fit_markdown
-
-    def __str__(self) -> str:
-        return self.raw_markdown
-
-
 async def _fetch_with(
     markdown: Any, *, max_chars: int = 1000, url: str = "http://x.com"
 ) -> str:
@@ -124,66 +130,11 @@ async def test_fetch_empty_markdown_is_a_failure_marker() -> None:
     assert await _fetch_with(_FakeMarkdown("", "")) == "[fetch_failed: empty page]"
 
 
-# --- link stripping, blank pages, missing Wikipedia articles ---------------
-
-# Real crawl4ai fit_markdown from v5 training rollouts (shortened).
-_WIKI_MD = (
-    "[Jump to content](https://en.wikipedia.org/wiki/Bentley_Crewe#bodyContent)\n"
-    "From Wikipedia, the free encyclopedia\n"
-    "| [ [Wikimedia](https://foundation.wikimedia.org/wiki/Maps_Terms_of_Use) | "
-    "\u00a9 [OpenStreetMap](https://www.openstreetmap.org/copyright) ]"
-    '(https://en.wikipedia.org/wiki/Bentley_Crewe#/map/0 "Show in full screen") |\n'
-    "![Crewe works](https://upload.wikimedia.org/x/Crewe.jpg)\n"
-    "**Bentley Crewe** is the head office of [Bentley](https://en.wikipedia.org/"
-    'wiki/Bentley "Bentley") in [Crewe](https://en.wikipedia.org/wiki/Crewe_\\(town\\)'
-    ' "Crewe \\(town\\)").[[note 1]](https://en.wikipedia.org/wiki/Bentley_Crewe'
-    "#cite_note-5) Built in 1938.[]\n"
-    '  * [James "Jammer" Lyman](https://en.wikipedia.org/wiki/James_"Jammer"_Lyman '
-    '"James "Jammer" Lyman")\n'
-    "Icelandic: [[pj\u0153r\u0325k \u02c8kv\u028f\u00f0m\u028fnts\u02cctouht"
-    "\u026ar\u0325]](https://en.wikipedia.org/wiki/Help:IPA/Icelandic "
-    '"Help:IPA/Icelandic")\n'
-)
-
-
-def test_strip_links_keeps_anchor_text_and_drops_urls() -> None:
-    """Half of every fetched Wikipedia page was link markup
-    (``[NA](https://... "North America")``), crowding the article out of
-    the 8,000-char budget."""
-    from mas_deepr.mcp_backend.providers.crawl4ai_fetch import strip_links
-
-    out = strip_links(_WIKI_MD)
-    assert "http" not in out
-    assert "](" not in out
-    assert "Jump to content" in out
-    assert "| [ Wikimedia | \u00a9 OpenStreetMap ] |" in out or (
-        "Wikimedia | \u00a9 OpenStreetMap" in out
-    )
-    assert "Crewe works" not in out  # images dropped
-    assert (
-        "**Bentley Crewe** is the head office of Bentley in Crewe. Built in 1938.\n"
-        in out
-    )
-    assert '  * James "Jammer" Lyman\n' in out
-    assert "note 1" not in out  # footnote markers dropped
-    assert "[]" not in out
+# --- blank pages, missing Wikipedia articles ---------------
 
 
 @pytest.mark.asyncio
-async def test_links_are_stripped_before_truncation() -> None:
-    """Stripping after the cut would only shorten the result; stripping
-    first lets more article text fit into max_chars."""
-    nav = "".join(
-        f"[Item {i}](https://en.wikipedia.org/wiki/Some_Long_Article_Name_{i} "
-        f'"Some Long Article Name {i}")\n'
-        for i in range(30)
-    )
-    text = await _fetch_with(_FakeMarkdown(nav, nav + "ARTICLE BODY"), max_chars=1000)
-    assert text.endswith("ARTICLE BODY")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("blank", ["\n\n  \n", "[](https://x.org/a)\n []"])
+@pytest.mark.parametrize("blank", ["\n\n  \n", " \t "])
 async def test_blank_page_is_a_failure_marker(blank: str) -> None:
     """53 v5 fetches (49 of them IMDb) returned whitespace, which passed the
     old emptiness check as a successful page -- and was cached."""
@@ -213,4 +164,110 @@ async def test_missing_article_phrase_on_other_sites_is_left_alone() -> None:
     text = await _fetch_with(
         _FakeMarkdown(page, page), url="https://blog.example.com/x"
     )
+    assert text == page
+
+
+@pytest.mark.asyncio
+async def test_fetch_prefers_pruned_fit_markdown() -> None:
+    md = _FakeMarkdown(raw="nav menu footer ads " * 50 + "article", fit="article")
+    with patch(
+        "mas_deepr.mcp_backend.providers.crawl4ai_fetch.AsyncWebCrawler",
+        return_value=_fake_crawler(_FakeResult(success=True, markdown=md)),
+    ):
+        text = await fetch("http://x.com", timeout_s=5.0, max_chars=10_000)
+
+    assert text == "article"
+
+
+@pytest.mark.asyncio
+async def test_fetch_falls_back_to_raw_when_pruning_empty() -> None:
+    md = _FakeMarkdown(raw="short page body", fit="  ")
+    with patch(
+        "mas_deepr.mcp_backend.providers.crawl4ai_fetch.AsyncWebCrawler",
+        return_value=_fake_crawler(_FakeResult(success=True, markdown=md)),
+    ):
+        text = await fetch("http://x.com", timeout_s=5.0, max_chars=10_000)
+
+    assert text == "short page body"
+
+
+@pytest.mark.asyncio
+async def test_fetch_reuses_one_browser_across_calls() -> None:
+    crawler = _fake_crawler(_FakeResult(success=True, markdown="body"))
+    with patch(
+        "mas_deepr.mcp_backend.providers.crawl4ai_fetch.AsyncWebCrawler",
+        return_value=crawler,
+    ) as cls:
+        await fetch("http://a.com", timeout_s=5.0, max_chars=100)
+        await fetch("http://b.com", timeout_s=5.0, max_chars=100)
+
+    assert cls.call_count == 1
+    assert crawler.__aenter__.await_count == 1
+    assert crawler.arun.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_fetch_restarts_browser_after_crash() -> None:
+    dead = _fake_crawler(_FakeResult(success=True))
+    dead.arun = AsyncMock(side_effect=RuntimeError("browser closed"))
+    alive = _fake_crawler(_FakeResult(success=True, markdown="ok"))
+    with patch(
+        "mas_deepr.mcp_backend.providers.crawl4ai_fetch.AsyncWebCrawler",
+        side_effect=[dead, alive],
+    ):
+        first = await fetch("http://a.com", timeout_s=5.0, max_chars=100)
+        second = await fetch("http://b.com", timeout_s=5.0, max_chars=100)
+
+    assert "fetch_failed" in first
+    assert dead.__aexit__.await_count == 1
+    assert second == "ok"
+
+
+@pytest.mark.asyncio
+async def test_fetch_drops_link_targets() -> None:
+    crawler = _fake_crawler(_FakeResult(success=True, markdown="body"))
+    with patch(
+        "mas_deepr.mcp_backend.providers.crawl4ai_fetch.AsyncWebCrawler",
+        return_value=crawler,
+    ):
+        await fetch("http://a.com", timeout_s=5.0, max_chars=100)
+
+    generator = crawler.arun.await_args.kwargs["config"].markdown_generator
+    html = "<p>" + "Runcie was born in " * 20 + '<a href="/wiki/Birkenhead">B</a></p>'
+    md = generator.generate_markdown(html, base_url="https://x.org", citations=False)
+    assert "Runcie was born" in md.raw_markdown
+    assert "/wiki/Birkenhead" not in md.raw_markdown + md.fit_markdown
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("page", "reason"),
+    [
+        ("\n", "empty page"),
+        (
+            "Checking your browser before accessing pmc.ncbi.nlm.nih.gov ...\n"
+            "Click here if you are not automatically redirected after 5 seconds.",
+            "blocked by bot check",
+        ),
+    ],
+)
+async def test_fetch_reports_unusable_page_as_failure(page: str, reason: str) -> None:
+    with patch(
+        "mas_deepr.mcp_backend.providers.crawl4ai_fetch.AsyncWebCrawler",
+        return_value=_fake_crawler(_FakeResult(success=True, markdown=page)),
+    ):
+        text = await fetch("http://x.com", timeout_s=5.0, max_chars=100)
+
+    assert text == f"[fetch_failed: {reason}]"
+
+
+@pytest.mark.asyncio
+async def test_fetch_keeps_article_that_mentions_captcha() -> None:
+    page = "A CAPTCHA is a challenge-response test. " * 50
+    with patch(
+        "mas_deepr.mcp_backend.providers.crawl4ai_fetch.AsyncWebCrawler",
+        return_value=_fake_crawler(_FakeResult(success=True, markdown=page)),
+    ):
+        text = await fetch("http://x.com", timeout_s=5.0, max_chars=5000)
+
     assert text == page

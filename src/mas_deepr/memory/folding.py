@@ -6,9 +6,39 @@ just blind, since siblings never see each other. The only behavioral delta
 this strategy adds is ``prepare_branch``, which renders prior sub-question ->
 finding pairs as extra Browser context. v1 ``fold_branch`` is identity (no
 new LLM call) -- cheapest strategy to build and run.
+
+Later Browsers also get the list of tool calls already made: without it, two
+Browsers made the same call in 15 of 28 questions of a generation probe.
 """
 
-from mas_deepr.memory.base import CompressFn, MainThreadState, PassRecord
+import json
+
+from mas_deepr.memory.base import (
+    BranchTrajectory,
+    CompressFn,
+    MainThreadState,
+    PassRecord,
+)
+
+
+def _calls_made(branches: list[BranchTrajectory]) -> list[str]:
+    """``tool: query`` of every tool call so far, in order, without repeats."""
+    made: dict[str, None] = {}
+    for branch in branches:
+        for message in branch.messages:
+            for content in getattr(message, "contents", None) or []:
+                if getattr(content, "type", None) != "function_call":
+                    continue
+                arguments = getattr(content, "arguments", None)
+                if isinstance(arguments, str):
+                    try:
+                        arguments = json.loads(arguments)
+                    except json.JSONDecodeError:
+                        continue
+                if isinstance(arguments, dict) and arguments:
+                    values = ", ".join(str(v) for v in arguments.values())
+                    made[f"{getattr(content, 'name', '')}: {values}"] = None
+    return list(made)
 
 
 class ContextFoldingStrategy:
@@ -27,6 +57,13 @@ class ContextFoldingStrategy:
             return ""
         lines = ["Findings from sibling sub-questions already answered:"]
         lines += [f"- Q: {sq}\n  A: {finding}" for sq, finding in main_thread.folded]
+        calls = _calls_made(main_thread.branches)
+        if calls:
+            lines.append(
+                "\nTool calls already made for this question (repeat one only if "
+                "you need a different fact from the same result):"
+            )
+            lines += [f"- {call}" for call in calls]
         return "\n".join(lines)
 
     async def fold_branch(

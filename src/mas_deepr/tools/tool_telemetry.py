@@ -31,7 +31,9 @@ def _is_failure_marker(result: object) -> str | None:
     an inline ``"[mcp_call_failed: ...]"`` string instead. Recognize it so
     tool-call telemetry can tell success from failure without every tool
     factory re-implementing this check."""
-    if isinstance(result, str) and result.startswith("[mcp_call_failed:"):
+    if isinstance(result, str) and result.startswith(
+        ("[mcp_call_failed:", "[fetch_failed:")
+    ):
         return result
     return None
 

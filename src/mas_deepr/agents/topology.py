@@ -14,10 +14,12 @@ pre-Phase-3 single-pass behavior exactly -- see ``tests/test_memory.py``
 for the regression contract.
 """
 
+import asyncio
 import contextlib
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Any, cast
 
 from agent_framework import Agent, ChatOptions, FunctionTool
@@ -41,6 +43,7 @@ from mas_deepr.agents.parsing import (
 from mas_deepr.agents.tool_call_guard import (
     ToolCallGuardMiddleware,
     ToolGuardStats,
+    current_tool_allowance,
     current_tool_guard_stats,
 )
 from mas_deepr.config import ModelSpec, Settings
@@ -53,8 +56,16 @@ from mas_deepr.llm.rate_limit import (
 )
 from mas_deepr.memory import MemoryStrategy, PassRecord, StatelessStrategy
 from mas_deepr.memory.base import BranchTrajectory, MainThreadState
-from mas_deepr.prompts import load_prompt
+from mas_deepr.prompts import AnswerMode, load_prompt
+from mas_deepr.prompts.registry import with_date
 from mas_deepr.telemetry import TelemetryTracker, Timer, usage_from_response
+from mas_deepr.telemetry.tracing import (
+    agent_display,
+    agent_inputs,
+    agent_output,
+    question_output,
+    traced,
+)
 from mas_deepr.tools import (
     MCPToolClient,
     make_code_exec_tool,
@@ -69,8 +80,6 @@ from mas_deepr.tools.tool_telemetry import current_question_id
 
 logger = logging.getLogger(__name__)
 
-_DIRECT_PREFIX = "DIRECT:"
-
 
 @dataclass
 class ResearchPipeline:
@@ -81,6 +90,11 @@ class ResearchPipeline:
     synthesizer: Agent
     spec: ModelSpec
     tracker: TelemetryTracker
+    # Optional long-form Synthesizer (no forced ``FINAL ANSWER:`` contract) used
+    # when ``run_pipeline(..., answer_mode="long_form")`` is called; None
+    # falls back to ``synthesizer`` for unit tests building ResearchPipeline
+    # directly.
+    synthesizer_long: Agent | None = None
     compressor: Agent | None = None
     # Proactive TPM pacing (llm/rate_limit.py) -- a NullTpmLimiter when
     # spec.tpm_limit is unset, so _run_agent never needs to branch on
@@ -105,7 +119,8 @@ class ResearchPipeline:
     # What each role's model is actually given, kept so the stored GRPO
     # trajectory can record it (#8): the role's system prompt, and the
     # OpenAI-shaped tool schemas it is offered (None = no tools). Keyed by
-    # the ``role=`` _run_agent is called with. Empty (unit tests building
+    # the ``role=`` _run_agent is called with (or the agent's name, for
+    # "synthesizer_long"). Empty (unit tests building
     # ResearchPipeline directly) records "" / None.
     role_instructions: dict[str, str] = field(default_factory=dict)
     role_tool_schemas: dict[str, list[dict[str, Any]] | None] = field(
@@ -117,6 +132,23 @@ class ResearchPipeline:
     # nothing, the pre-item-8 behavior (unit tests, hosted specs).
     role_max_tokens: dict[str, int] = field(default_factory=dict)
     sampling_options: dict[str, Any] = field(default_factory=dict)
+    # Tool calls one question may spend across all Browsers of a pass
+    # (Settings.max_tool_calls_total); None = only the per-Browser limit.
+    max_tool_calls_total: int | None = None
+    # Explicit sampling overrides (Settings.llm_temperature/top_p/seed),
+    # laid over ``sampling_options`` on every agent call; they win when set.
+    # Empty = only the profile above. GRPO rollouts pin them to None.
+    sampling: dict[str, float | int] = field(default_factory=dict)
+
+
+def sampling_options(settings: Settings) -> dict[str, float | int]:
+    """Only the sampling options that are set; never sends a None."""
+    options: dict[str, float | int | None] = {
+        "temperature": settings.llm_temperature,
+        "top_p": settings.llm_top_p,
+        "seed": settings.llm_seed,
+    }
+    return {k: v for k, v in options.items() if v is not None}
 
 
 @dataclass
@@ -129,6 +161,7 @@ class PipelineResult:
     raw_findings: list[str] = field(default_factory=list)
     pass_records: list[PassRecord] = field(default_factory=list)
     memory_strategy: str = "stateless"
+    answer_mode: AnswerMode = "short_form"
     # Real per-role message traces, one (role, AgentTurn) pair per actual
     # agent.run() call, in the exact order they happened -- a single
     # chronological list, not per-role lists, because a memory strategy can
@@ -223,20 +256,48 @@ def build_pipeline(
     tool_role_kwargs: dict[str, Any] = {
         "middleware": [
             ToolCallGuardMiddleware(
-                single_tool_call_per_turn=spec.single_tool_call_per_turn
+                single_tool_call_per_turn=spec.single_tool_call_per_turn,
+                final_turn_keeps_tools=spec.final_turn_keeps_tools,
             ),
             *guard_kwargs.get("middleware", []),
         ]
     }
 
+    today = settings.prompt_date
+    if today == "today":
+        today = date.today().isoformat()
+
+    def dated(instructions: str) -> str:
+        return with_date(instructions, today) if today else instructions
+
     # Loaded once and kept on the pipeline (role_instructions) so the stored
-    # trajectory can show each call's real system prompt (#8b).
+    # trajectory can show each call's real system prompt (#8b) -- built
+    # exactly as the agents get them (dated, answer-mode/code-exec aware).
+    # Keyed by role, plus "synthesizer_long" (that agent runs under
+    # role="synthesizer"; _run_agent looks its prompt up by agent name).
     role_instructions = {
-        "manager": load_prompt("manager", prefer_compiled=prefer_compiled).instructions,
-        "browser": load_prompt("browser", prefer_compiled=prefer_compiled).instructions,
-        "synthesizer": load_prompt(
-            "synthesizer", prefer_compiled=prefer_compiled
-        ).instructions,
+        "manager": dated(
+            load_prompt("manager", prefer_compiled=prefer_compiled).instructions
+        ),
+        "browser": dated(
+            load_prompt("browser", prefer_compiled=prefer_compiled).instructions
+        ),
+        "synthesizer": dated(
+            load_prompt(
+                "synthesizer",
+                prefer_compiled=prefer_compiled,
+                answer_mode="short_form",
+                code_exec=spec.supports_code_exec,
+            ).instructions
+        ),
+        "synthesizer_long": dated(
+            load_prompt(
+                "synthesizer",
+                prefer_compiled=prefer_compiled,
+                answer_mode="long_form",
+                code_exec=spec.supports_code_exec,
+            ).instructions
+        ),
         "compressor": load_prompt("compressor", prefer_compiled=False).instructions,
     }
     role_instructions["browser_recovery"] = role_instructions["browser"]
@@ -331,6 +392,13 @@ def build_pipeline(
         tools=synth_tools,
         **tool_role_kwargs,
     )
+    synthesizer_long = Agent(
+        client,
+        instructions=role_instructions["synthesizer_long"],
+        name="synthesizer_long",
+        tools=synth_tools,
+        **tool_role_kwargs,
+    )
     # Only used by memory strategies that need a compression call (e.g.
     # RE-TRAC); cheap to always build, since an unused Agent costs nothing
     # until ``.run()`` is actually called.
@@ -355,6 +423,7 @@ def build_pipeline(
         manager=manager,
         browser=browser,
         synthesizer=synthesizer,
+        synthesizer_long=synthesizer_long,
         spec=spec,
         tracker=tracker,
         compressor=compressor,
@@ -369,9 +438,12 @@ def build_pipeline(
             "manager": None,
             "browser": _tool_schemas(browser_tools),
             "synthesizer": _tool_schemas(synth_tools),
+            "synthesizer_long": _tool_schemas(synth_tools),
             "compressor": None,
             "browser_recovery": None,
         },
+        max_tool_calls_total=settings.max_tool_calls_total,
+        sampling=sampling_options(settings),
     )
 
 
@@ -474,6 +546,23 @@ def choice_from_message(message: Any) -> OpenAIChoice | None:
     return None
 
 
+def _answer_text(messages: list[object], fallback: str) -> str:
+    """Text of the last assistant message. MAF's ``response.text`` joins all
+    turns, so the reasons written before tool calls would end up in the answer.
+    """
+    for message in reversed(messages):
+        if getattr(message, "role", None) == "assistant":
+            return (getattr(message, "text", None) or "").strip()
+    return fallback
+
+
+@traced(
+    "agent",
+    kind="agent",
+    display=agent_display,
+    inputs=agent_inputs,
+    output=agent_output,
+)
 async def _run_agent(
     pipeline: ResearchPipeline,
     agent: Agent,
@@ -567,13 +656,18 @@ async def _run_agent(
         output_tokens,
     )
     messages = list(getattr(resp, "messages", None) or [])
+    # Recorded prompt/tool schemas: by agent name when the pipeline has an
+    # entry for it (synthesizer_long runs under role="synthesizer"), else by
+    # role.
+    agent_name = getattr(agent, "name", None)
+    key = agent_name if agent_name in pipeline.role_instructions else role
     return AgentTurn(
-        text=resp.text or "",
+        text=_answer_text(messages, resp.text or ""),
         messages=messages,
         role=role,
-        instructions=pipeline.role_instructions.get(role, ""),
+        instructions=pipeline.role_instructions.get(key, ""),
         prompt=prompt,
-        tool_schemas=pipeline.role_tool_schemas.get(role),
+        tool_schemas=pipeline.role_tool_schemas.get(key),
         truncated=truncated,
     )
 
@@ -582,12 +676,15 @@ def _run_options(
     pipeline: ResearchPipeline, *, role: str, capture_logprobs: bool
 ) -> ChatOptions | None:
     """Per-call options: the role's max_tokens cap and the sampling
-    profile (item 8), merged with the GRPO-only logprobs/token-id request.
-    ``extra_body`` is merged, not overwritten (top_k + return_token_ids).
-    None when there is nothing to send."""
+    profile (item 8), overlaid with the explicit ``Settings.llm_*``
+    overrides (``pipeline.sampling``; they win when set), merged with the
+    GRPO-only logprobs/token-id request. ``extra_body`` is merged, not
+    overwritten (top_k + return_token_ids). None when there is nothing to
+    send."""
     options: dict[str, Any] = {
         k: v for k, v in pipeline.sampling_options.items() if k != "extra_body"
     }
+    options.update(pipeline.sampling)
     extra_body: dict[str, Any] = dict(pipeline.sampling_options.get("extra_body", {}))
     max_tokens = pipeline.role_max_tokens.get(role)
     if max_tokens is not None:
@@ -747,6 +844,32 @@ def _finding_cap_chars(budget: ContextBudget, question: str, n_findings: int) ->
     return tokens_to_chars(max(0, min(budget.finding_max_tokens, per_finding)))
 
 
+def _tool_allowance(remaining: int | None, browsers_left: int, per_browser: int) -> int:
+    """Tool calls the next Browser may make: an even share of what is left of
+    the question's budget (unused calls roll over), at most ``per_browser``
+    and at least 1 -- a Browser with no search could only answer from memory.
+    """
+    if remaining is None:
+        return per_browser
+    share = -(-remaining // max(browsers_left, 1))  # ceil
+    return max(1, min(per_browser, share))
+
+
+def _count_tool_calls(turn: AgentTurn) -> int:
+    return sum(
+        getattr(c, "type", None) == "function_call"
+        for m in turn.messages
+        for c in getattr(m, "contents", None) or []
+    )
+
+
+@traced(
+    "question",
+    kind="agent",
+    root=True,
+    display=lambda inputs: f"question: {inputs.get('question_id', '?')}",
+    output=question_output,
+)
 async def run_pipeline(
     pipeline: ResearchPipeline,
     question: str,
@@ -756,8 +879,15 @@ async def run_pipeline(
     max_tool_calls_per_query: int = 8,
     memory: MemoryStrategy | None = None,
     capture_logprobs: bool = False,
+    answer_mode: AnswerMode = "short_form",
+    parallel_browsers: bool = False,
 ) -> PipelineResult:
     """Run one question end-to-end through Manager -> Browser* -> Synthesizer.
+
+    ``parallel_browsers=True`` runs the Browsers of one pass concurrently,
+    only for the stateless strategy (folding needs them in order). Off by
+    default: GRPO's token collector records turns in call order, and
+    interleaved Browsers would mix their rows.
 
     ``memory=None`` runs exactly one pass with no extra injected context --
     byte-identical to the pre-Phase-3 pipeline. Passing a ``MemoryStrategy``
@@ -808,6 +938,7 @@ async def run_pipeline(
                 question_id=question_id,
                 question=question,
                 memory_strategy=strategy.name,
+                answer_mode=answer_mode,
                 context_stats=stats,
                 tool_guard_stats=tool_stats,
             )
@@ -851,17 +982,6 @@ async def run_pipeline(
                 result.role_turns.append(("manager", manager_turn))
                 manager_out = manager_turn.text
 
-                if manager_out.strip().startswith(_DIRECT_PREFIX):
-                    logger.info(
-                        "manager DIRECT fast-path question_id=%s pass=%d",
-                        question_id,
-                        pass_index,
-                    )
-                    result.final_answer = manager_out.strip()[
-                        len(_DIRECT_PREFIX) :
-                    ].strip()
-                    return result
-
                 sub_questions = parse_sub_questions(
                     manager_out, max_sub_queries=max_sub_queries
                 )
@@ -878,39 +998,56 @@ async def run_pipeline(
                     else None
                 )
 
-                for sub_q in sub_questions:
-                    branch_prefix = await strategy.prepare_branch(
-                        sub_question=sub_q, main_thread=main_thread
-                    )
-                    branch_prefix = _cap_prefix(branch_prefix, budget, stats)
+                async def _browse(
+                    sub_q: str,
+                    branch_prefix: str,
+                    sink: PipelineResult,
+                    pass_idx: int,
+                    allowance: int,
+                ) -> tuple[AgentTurn, str]:
                     browser_prompt = (
                         f"{branch_prefix}\n\n{sub_q}" if branch_prefix else sub_q
                     )
-
-                    browser_turn = await _run_agent(
-                        pipeline,
-                        pipeline.browser,
-                        browser_prompt,
-                        role="browser",
-                        question_id=question_id,
-                        max_function_calls=max_tool_calls_per_query,
-                        memory_strategy=strategy.name,
-                        pass_index=pass_index,
-                        capture_logprobs=capture_logprobs,
-                    )
-                    result.role_turns.append(("browser", browser_turn))
+                    # Per-run limit, read by ToolCallGuardMiddleware. The
+                    # client's max_function_calls is shared by concurrent
+                    # questions, so it can only hold the constant ceiling.
+                    allowance_token = current_tool_allowance.set(allowance)
+                    try:
+                        browser_turn = await _run_agent(
+                            pipeline,
+                            pipeline.browser,
+                            browser_prompt,
+                            role="browser",
+                            question_id=question_id,
+                            max_function_calls=max_tool_calls_per_query,
+                            memory_strategy=strategy.name,
+                            pass_index=pass_idx,
+                            capture_logprobs=capture_logprobs,
+                        )
+                    finally:
+                        current_tool_allowance.reset(allowance_token)
+                    sink.role_turns.append(("browser", browser_turn))
                     raw_finding = browser_turn.text
                     if has_leaked_tool_call(raw_finding):
                         raw_finding = await _recover_leaked_finding(
                             pipeline,
                             sub_question=sub_q,
                             leaked_turn=browser_turn,
-                            result=result,
+                            result=sink,
                             question_id=question_id,
                             memory_strategy=strategy.name,
-                            pass_index=pass_index,
+                            pass_index=pass_idx,
                             capture_logprobs=capture_logprobs,
                         )
+                    return browser_turn, raw_finding
+
+                async def _collect(
+                    sub_q: str,
+                    browser_turn: AgentTurn,
+                    raw_finding: str,
+                    cap: int | None,
+                    out: list[str],
+                ) -> None:
                     main_thread.branches.append(
                         BranchTrajectory(
                             sub_question=sub_q,
@@ -923,11 +1060,8 @@ async def run_pipeline(
                     # B1b: what folding siblings and the Synthesizer see is
                     # capped; raw_findings/BranchTrajectory keep the full text.
                     finding = raw_finding
-                    if (
-                        finding_cap_chars is not None
-                        and len(finding) > finding_cap_chars
-                    ):
-                        finding = truncate_middle(finding, finding_cap_chars)
+                    if cap is not None and len(finding) > cap:
+                        finding = truncate_middle(finding, cap)
                         if stats is not None:
                             stats.findings_capped += 1
 
@@ -936,15 +1070,81 @@ async def run_pipeline(
                         raw_finding=finding,
                         main_thread=main_thread,
                     )
-                    pass_findings.append(folded)
+                    out.append(folded)
+
+                async def _prefix(sub_q: str) -> str:
+                    branch_prefix = await strategy.prepare_branch(
+                        sub_question=sub_q, main_thread=main_thread
+                    )
+                    return _cap_prefix(branch_prefix, budget, stats)
+
+                remaining = pipeline.max_tool_calls_total
+                n_browsers = len(sub_questions)
+                if parallel_browsers and strategy.name == "stateless":
+                    # Stateless Browsers never see each other's findings, so
+                    # they can run at once. Each writes its turns into its
+                    # own sink, merged in sub-question order, so role_turns
+                    # and findings stay deterministic.
+                    prefixes = [await _prefix(sq) for sq in sub_questions]
+                    allowances: list[int] = []
+                    for i in range(n_browsers):
+                        allowance = _tool_allowance(
+                            remaining, n_browsers - i, max_tool_calls_per_query
+                        )
+                        allowances.append(allowance)
+                        if remaining is not None:
+                            remaining = max(0, remaining - allowance)
+                    sinks = [
+                        PipelineResult(question_id=question_id, question=question)
+                        for _ in sub_questions
+                    ]
+                    outs = await asyncio.gather(
+                        *(
+                            _browse(sq, pre, sink, pass_index, allowance)
+                            for sq, pre, sink, allowance in zip(
+                                sub_questions, prefixes, sinks, allowances, strict=True
+                            )
+                        )
+                    )
+                    for sq, sink, (turn, raw) in zip(
+                        sub_questions, sinks, outs, strict=True
+                    ):
+                        result.role_turns.extend(sink.role_turns)
+                        result.leaked_tool_calls += sink.leaked_tool_calls
+                        result.leaks_recovered += sink.leaks_recovered
+                        await _collect(sq, turn, raw, finding_cap_chars, pass_findings)
+                else:
+                    # Sequential: folding strategies feed earlier findings
+                    # into later Browsers (prepare_branch after fold_branch).
+                    for i, sub_q in enumerate(sub_questions):
+                        turn, raw = await _browse(
+                            sub_q,
+                            await _prefix(sub_q),
+                            result,
+                            pass_index,
+                            _tool_allowance(
+                                remaining, n_browsers - i, max_tool_calls_per_query
+                            ),
+                        )
+                        if remaining is not None:
+                            remaining = max(0, remaining - _count_tool_calls(turn))
+                        await _collect(
+                            sub_q, turn, raw, finding_cap_chars, pass_findings
+                        )
 
                 synth_prompt = f"Original question: {question}\n\n" + "\n\n".join(
                     f"Sub-question: {sq}\nFindings: {f}"
                     for sq, f in zip(sub_questions, pass_findings, strict=True)
                 )
+                synth_agent = (
+                    pipeline.synthesizer_long
+                    if answer_mode == "long_form"
+                    and pipeline.synthesizer_long is not None
+                    else pipeline.synthesizer
+                )
                 synth_turn = await _run_agent(
                     pipeline,
-                    pipeline.synthesizer,
+                    synth_agent,
                     synth_prompt,
                     role="synthesizer",
                     question_id=question_id,
@@ -981,6 +1181,15 @@ async def run_pipeline(
                 result.sub_questions = sub_questions
                 result.findings = pass_findings
                 result.final_answer = final_answer
+
+                converged = getattr(strategy, "converged", None)
+                if converged is not None and converged(prior_passes):
+                    logger.debug(
+                        "memory strategy converged question_id=%s pass=%d",
+                        question_id,
+                        pass_index,
+                    )
+                    break
 
             result.pass_records = prior_passes
             return result
