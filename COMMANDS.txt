@@ -142,6 +142,14 @@ tmux new -s queue            # detach: Ctrl+B then D     reattach: tmux attach -
 .venv-gpu/bin/python scripts/run_milestone_eval.py --milestone baseline --models qwen3-8b --smoke-limit 5
 #   (--smoke-limit = wiring check only, NOT a thesis number)
 
+# Untrained base model (default Qwen3-8B, FP8) served by ART's vLLM, thinking on/off:
+# starts MCP + vLLM, checks thinking, runs the baseline eval (same benchmarks as
+# above), results -> runs/milestones/baseline/qwen3-8b-fp8-think-<on|off>/
+.venv-gpu/bin/python scripts/eval_base_model.py --thinking on --smoke       # ~15 min check
+.venv-gpu/bin/python scripts/eval_base_model.py --thinking on --shutdown    # full run, then power off
+.venv-gpu/bin/python scripts/eval_base_model.py --thinking off --shutdown
+.venv-gpu/bin/python scripts/eval_base_model.py --thinking on --dry-run     # print commands only
+
 # Quick dev-loop eval, any sample size, no gating (writes runs/dev-<id>/)
 .venv-gpu/bin/python scripts/run_baseline.py --model qwen3-8b --benchmark frames --limit 20 --memory folding
 .venv-gpu/bin/python scripts/run_baseline.py --model qwen3-8b --benchmark frames --limit 20 --resume
