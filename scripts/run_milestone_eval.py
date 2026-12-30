@@ -26,6 +26,7 @@ import argparse
 import asyncio
 import logging
 import uuid
+from typing import Literal
 
 import polars as pl
 
@@ -50,6 +51,10 @@ from mas_deepr.evals import (
     grade_benchmark,
     summarize_eval_records,
     write_results,
+)
+from mas_deepr.evals.runner import (
+    merge_for_regrade,
+    read_results,
 )
 from mas_deepr.logging_config import configure_logging
 from mas_deepr.memory import MEMORY_REGISTRY, get_memory_strategy
@@ -139,12 +144,15 @@ async def _run_one(
     memory: str,
     invocation_id: str,
     prefer_compiled_override: bool | None = None,
+    regrade_errors: bool = False,
+    sampling_profile: Literal["train", "eval"] = "train",
     sample_seed: int | None = 0,
     frames_judge_fallback: bool = False,
     judge_model_override: str | None = None,
 ) -> pl.DataFrame:
     settings = get_settings()
     settings.ensure_dirs()
+    settings.sampling_profile = sampling_profile
     settings.mcp_enabled_tools = get_tool_scope(_BENCHMARK_TOOL_SCOPE[benchmark])
     spec = get_model(model_key)
 
@@ -243,6 +251,11 @@ async def _run_one(
         output_path=generations_path,
         trajectory_logger=trajectory_logger,
     )
+    results_path = out_dir / f"{benchmark}_results.parquet"
+    if regrade_errors and results_path.exists():
+        # Reuse every grade the previous run got right for the same answer;
+        # only answers whose grading failed go back to the judge (#12).
+        generated = merge_for_regrade(generated, read_results(results_path))
     records = await grade_benchmark(
         generated,
         questions,
@@ -252,8 +265,7 @@ async def _run_one(
         trajectory_logger=trajectory_logger,
         frames_judge_fallback=frames_judge_fallback,
     )
-    write_results(records, out_dir / f"{benchmark}_results.parquet")
-
+    write_results(records, results_path)
     return summarize_eval_records(
         records, milestone=milestone, model_key=model_key, benchmark=benchmark
     )
@@ -396,6 +408,23 @@ async def main() -> None:
         "(default, unchanged behavior).",
     )
     parser.add_argument(
+        "--regrade-errors",
+        action="store_true",
+        help="With --resume-id: keep the previous run's successful grades "
+        "(same answer) from *_results.parquet and send only the answers whose "
+        "grading failed (judge/JudgeParseError errors) back to the judge.",
+    )
+    parser.add_argument(
+        "--sampling-profile",
+        choices=("train", "eval"),
+        default="train",
+        help="Sampling for vLLM endpoints (item 8b). 'train' (default) = vLLM "
+        "defaults, temperature 1.0 with no top-p/top-k: exactly how GRPO "
+        "rollouts sample, and how v4 was evaluated. 'eval' = Qwen's recommended "
+        "temperature 0.7 / top-p 0.8 / top-k 20. Evaluate the base model and "
+        "every arm with the same profile.",
+    )
+    parser.add_argument(
         "--sample-seed",
         type=int,
         default=0,
@@ -413,6 +442,11 @@ async def main() -> None:
         help="Override Settings.judge_model (e.g. gemini-2.5-flash or gpt-4.1).",
     )
     args = parser.parse_args()
+    if args.regrade_errors and not args.resume_id:
+        parser.error(
+            "--regrade-errors needs --resume-id (the generations file to "
+            "re-grade from); without it every question would be re-generated"
+        )
     sample_seed: int | None = None if args.sample_seed < 0 else args.sample_seed
 
     configure_logging(logging.getLevelName(args.log_level.upper()))
@@ -451,6 +485,8 @@ async def main() -> None:
                     benchmark_limits=benchmark_limits,
                     memory=args.memory,
                     invocation_id=invocation_id,
+                    regrade_errors=args.regrade_errors,
+                    sampling_profile=args.sampling_profile,
                     sample_seed=sample_seed,
                     frames_judge_fallback=args.frames_judge,
                     judge_model_override=args.judge_model,

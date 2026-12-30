@@ -19,7 +19,7 @@ record, no separate join against telemetry or the pipeline needed.
 import asyncio
 import json
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -29,7 +29,8 @@ from mas_deepr.agents import ResearchPipeline, run_pipeline
 from mas_deepr.data.schema import Question
 from mas_deepr.evals.graders import best_f1, exact_match, extract_final_answer
 from mas_deepr.evals.judge import JudgeClient, _weighted_rubric_score
-from mas_deepr.evals.stats import aggregate_clipped_bootstrap_ci, bootstrap_ci
+from mas_deepr.evals.stats import aggregate_clipped_bootstrap_ci
+from mas_deepr.evals.summary import classify_generation_error, summarize_results
 from mas_deepr.memory import MemoryStrategy
 from mas_deepr.telemetry import Timer
 
@@ -63,6 +64,9 @@ class EvalRecord:
     context_stats: dict[str, int] = field(default_factory=dict)
     # Tool-call guard counters (ToolGuardStats.as_dict()).
     tool_guard_stats: dict[str, int] = field(default_factory=dict)
+    # "model" (scored 0, counted) or "infra" (excluded, re-gradable) when
+    # ``error`` is set -- see evals/summary.py (#13).
+    error_kind: str | None = None
     # Unclipped signed score (HealthBench official aggregate clipping) and
     # auxiliary verifiable metrics (EM + best token-F1 alongside optional
     # judge fallback). Default None keeps historical JSONL logs loadable.
@@ -248,6 +252,7 @@ async def generate_benchmark(
                     metric="error",
                     score=0.0,
                     error=f"{type(err).__name__}: {err}",
+                    error_kind=classify_generation_error(err),
                     latency_s=t.elapsed_s,
                     question=question.prompt,
                     gold_answer=question.answer,
@@ -339,12 +344,17 @@ async def grade_benchmark(
                     frames_judge_fallback=frames_judge_fallback,
                 )
             except Exception as e:
+                # A grading failure (judge error, JudgeParseError) is infra,
+                # not the model's: excluded from scores, and the answer is
+                # kept so --regrade-errors can re-judge it (#12/#13).
                 graded = EvalRecord(
                     question_id=record.question_id,
                     source=record.source,
                     metric="error",
                     score=0.0,
+                    final_answer=record.final_answer,
                     error=f"{type(e).__name__}: {e}",
+                    error_kind="infra",
                 )
             # _grade() only sets question_id/source/metric/score/final_answer
             # -- carry over everything generate_benchmark already filled in.
@@ -427,10 +437,57 @@ def records_to_df(records: list[EvalRecord]) -> pl.DataFrame:
                 "gold_answer": r.gold_answer,
                 "findings": r.findings,
                 "graded": r.graded,
+                "error_kind": r.error_kind,
             }
             for r in records
-        ]
+        ],
+        schema_overrides={"error": pl.Utf8, "error_kind": pl.Utf8},
     )
+
+
+def read_results(path: Path) -> list[EvalRecord]:
+    """Records back from a ``*_results.parquet`` (``write_results``).
+    Columns the file lacks (older files: no ``error_kind``) keep their
+    ``EvalRecord`` defaults."""
+    known = {f.name for f in fields(EvalRecord)}
+    return [
+        EvalRecord(**{k: v for k, v in row.items() if k in known})
+        for row in pl.read_parquet(path).iter_rows(named=True)
+    ]
+
+
+def merge_for_regrade(
+    generated: list[EvalRecord], previous: list[EvalRecord]
+) -> list[EvalRecord]:
+    """For ``--regrade-errors``: reuse a previous run's grade wherever it
+    succeeded for the very same answer, so ``grade_benchmark`` re-judges
+    only the answers whose grading failed (#12).
+
+    A previous record is reused only when it has no error and its
+    ``final_answer`` equals the freshly loaded generation's -- so a results
+    file from a different invocation can never leak in a stale score.
+    Everything else (judge errors, changed answers, generation errors)
+    stays as generated."""
+    by_id = {r.question_id: r for r in previous}
+    merged = []
+    for record in generated:
+        prev = by_id.get(record.question_id)
+        if (
+            prev is not None
+            and not record.graded
+            and prev.graded
+            and prev.error is None
+            and prev.final_answer == record.final_answer
+        ):
+            record = replace(
+                record,
+                metric=prev.metric,
+                score=prev.score,
+                cost_usd=prev.cost_usd,
+                graded=True,
+            )
+        merged.append(record)
+    return merged
 
 
 def write_results(records: list[EvalRecord], path: Path) -> None:
@@ -445,46 +502,42 @@ def summarize_eval_records(
     model_key: str,
     benchmark: str,
 ) -> pl.DataFrame:
-    """Summarize ``EvalRecord``s consistently across ok-only and all-row views.
+    """One summary.parquet row, with errors counted as ``evals/summary.py``
+    defines them (#13): ``score_mean_all`` -- the main number, also aliased
+    as ``score_mean`` -- scores model errors as 0 and excludes infra errors;
+    ``score_mean_ok`` excludes every error. Latency/cost means use the same
+    rows as ``score_mean_all``; ``cost_usd_total`` sums all spend.
 
-    ``score_mean``, ``latency_s_mean``, and ``cost_usd_mean`` share the same
-    non-error denominator (``ok_records``), matching ``evals/charts.py``.
-    ``score_mean_all`` keeps the strict ``n`` denominator (errors count as
-    ``0.0``), ``cost_usd_total`` sums all spend including errors, and
-    ``score_mean_official`` applies aggregate-level [0, 1] clipping to signed
-    ``raw_score`` values (matching OpenAI's official HealthBench metric).
+    ``score_mean_official`` applies aggregate-level [0, 1] clipping to the
+    signed ``raw_score`` values (OpenAI's official HealthBench metric), over
+    the same rows as ``score_mean_all``. ``n_ok`` counts error-free rows.
     """
-    ok_records = [r for r in records if r.error is None]
-    mean, lo, hi = bootstrap_ci([r.score for r in ok_records])
-    raw_ok = [r.raw_score if r.raw_score is not None else r.score for r in ok_records]
-    off_mean, off_lo, off_hi = aggregate_clipped_bootstrap_ci(raw_ok)
-    n_total = len(records)
-    n_ok = len(ok_records)
+    summary = summarize_results(records_to_df(records))
+    counted = [r for r in records if r.error is None or _error_kind(r) == "model"]
+    raw = [
+        0.0
+        if r.error is not None
+        else (r.raw_score if r.raw_score is not None else r.score)
+        for r in counted
+    ]
+    off_mean, off_lo, off_hi = aggregate_clipped_bootstrap_ci(raw)
     return pl.DataFrame(
         [
             {
                 "milestone": milestone,
                 "model": model_key,
                 "benchmark": benchmark,
-                "n": n_total,
-                "n_ok": n_ok,
-                "n_errors": n_total - n_ok,
-                "score_mean": mean,
-                "score_ci_lo": lo,
-                "score_ci_hi": hi,
-                "score_mean_all": (
-                    sum(r.score for r in ok_records) / n_total if n_total else 0.0
-                ),
+                **summary,
+                "n_ok": sum(1 for r in records if r.error is None),
                 "score_mean_official": off_mean,
                 "score_official_ci_lo": off_lo,
                 "score_official_ci_hi": off_hi,
-                "latency_s_mean": (
-                    sum(r.latency_s for r in ok_records) / n_ok if n_ok else 0.0
-                ),
-                "cost_usd_mean": (
-                    sum(r.cost_usd for r in ok_records) / n_ok if n_ok else 0.0
-                ),
-                "cost_usd_total": sum(r.cost_usd for r in records),
             }
         ]
     )
+
+
+def _error_kind(record: EvalRecord) -> str:
+    """``error_kind`` of an errored record; files written before #13 have
+    none, and their errors count as "model" (same rule as evals/summary.py)."""
+    return record.error_kind or "model"

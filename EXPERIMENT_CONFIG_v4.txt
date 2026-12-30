@@ -1,0 +1,129 @@
+GRPO EXPERIMENT CONFIGURATION -- s1-s4, run tag v4
+==================================================
+Sources: scripts/run_queue.py, scripts/train_grpo.py, src/mas_deepr/rl/local_backend.py,
+src/mas_deepr/config/settings.py, runs/queue/logs/.
+
+
+1. MODEL AND HARDWARE
+---------------------
+Policy model        Qwen/Qwen3-4B-Instruct-2507. One model plays all three roles
+                    (Manager, Browser, Synthesizer).
+Trained weights     One LoRA adapter shared by all roles. Rank 16, alpha 32.
+                    bf16 base model (not 4-bit).
+Hardware            One 24 GB GPU (NVIDIA L4 VM). vLLM generates rollouts and ART's
+                    LocalBackend (openpipe-art 0.5.20) trains, taking turns on the same GPU.
+Memory settings     Context length 32,768 tokens. vLLM limited to 80% of GPU memory.
+                    vLLM async scheduling off (it crashed s3/s4).
+Packed seq length   6,144 tokens. Any single model call longer than this is DROPPED from
+                    the gradient update (ART only warns). See caveat 4.
+
+
+2. AGENT PIPELINE (same in training and eval)
+---------------------------------------------
+Flow                Manager splits the question into at most 4 sub-questions
+                    -> one Browser call per sub-question -> Synthesizer writes the answer.
+Memory              folding, 1 pass. Each Browser call sees earlier sub-questions' findings.
+Tools               wiki_paper scope: wikipedia_search, fetch_page, semantic_scholar_search,
+                    pubmed_search. Served by the MCP server with server-side rate limits.
+                    No general web search.
+Tool budget         8 calls per Browser run (per sub-question, per rollout). When used up,
+                    the Browser gets one last call with tools removed plus a
+                    "no tool calls left" message.
+Context guard       32,768-token window, 4,096 tokens kept free. Each finding capped at
+                    3,000 tokens, folded context at 6,000.
+Prompts             Hand-written (--no-prefer-compiled). The Synthesizer must always end
+                    with "FINAL ANSWER: <terse answer>".
+
+
+3. TRAINING DATA
+----------------
+Source                                        Rows     Train split   Reward type
+MuSiQue (answerable)                          19,938   15,978        exact match
+HotpotQA (distractor, first file)             45,224   36,297        exact match
+DR-Tulu RL data (ScholarQA + OpenScholar)      1,944    1,944        rubric
+TOTAL                                                  54,219        (3.6% rubric)
+
+- 80/20 train/val split by a hash of the question id; only the train split is used.
+- Batches drawn shuffled with seed 1. 100 steps x 8 questions = ~800 questions,
+  about 1.5% of the pool. s4's evolving-rubrics log shows 15 rubric groups,
+  about 2% of those questions.
+- Eval benchmarks are never trained on. Overlap check: scripts/check_overlap.py.
+
+
+4. GRPO HYPERPARAMETERS (all stages)
+------------------------------------
+Steps                           100
+Questions per step              8
+Rollouts per question (group)   4, up to 12 with NGU
+Learning rate                   5e-6
+KL penalty                      none (ART default, kl_penalty_coef not set)
+Advantage                       group-normalized (r - mean) / std; groups where all
+                                rollouts score the same give no signal
+Failed groups tolerated/step    20 (--max-exceptions)
+Checkpoints kept                every 25th + latest
+Judge (rewards)                 gpt-oss-20b-wandb
+
+
+5. REWARD
+---------
+Exact-match questions   1 if the extracted FINAL ANSWER line exactly matches the gold
+                        answer or an alias after normalization, else 0.
+Rubric questions        Judge scores the full response against the question's weighted
+                        rubric criteria, result in [0, 1].
+Shaping (s2+)           shaped = max(0, base - 0.03 * max(0, role_turns - 3)
+                                           - 0.15 * [hallucinating])
+                        The hallucination flag costs one extra judge call per rollout and
+                        checks whether the final answer claims anything not in the
+                        Browser findings.
+Never Give Up (s3+)     If no rollout in a group succeeds, run up to 2 more rounds of 4
+                        and train on all of them as one group of up to 12.
+Evolving rubrics (s4)   Rubric questions only: the judge writes up to 5 new criteria from
+                        each group's rollouts. Criteria every rollout passes or every
+                        rollout fails are dropped; the rest are added to the dataset rubrics.
+
+
+6. STAGES
+---------
+Each stage trains a NEW LoRA from the base model, with flags stacked:
+
+s1-baseline   (no extra flags)
+s2-shaping    + --penalize-turns --penalize-hallucination
+s3-ngu        + --never-give-up        (resumed 3x after vLLM crashes, --skip-batches 51)
+s4-rubrics    + --evolving-rubrics     (resumed several times)
+dspy          MIPROv2 --auto medium on the s4 checkpoint -> FAILED
+
+"v4" = fourth attempt. v2 tried a 4-bit base; v1-v3 were stopped or fixed before this run.
+
+
+7. EVALUATION
+-------------
+Checkpoints     Final step-100 checkpoint of each stage, plus step 0 (the base model in
+                the same pipeline) as the untrained reference.
+Setup           Served locally, folding memory, hand-written prompts, wiki_paper tools.
+
+Benchmark       Questions (first N, file order)   Metric
+FRAMES          50                                exact match on the FINAL ANSWER line
+ResearchQA      100                               judge rubric compliance, full response
+HealthBench     80                                judge rubric compliance, full response
+
+Results get 95% bootstrap confidence intervals. Judge is gpt-oss-20b-wandb unless
+.env sets something else.
+
+
+8. KNOWN CAVEATS
+----------------
+1. Rubric questions are only ~2-4% of the training mix, while 2 of the 3 eval
+   benchmarks are rubric-graded.
+2. In s2+, the penalties are as large as the average base reward (~0.09), so short
+   answers that avoid them get rewarded.
+3. Exact-match rewards are sparse, so most groups have no variance and give no
+   learning signal.
+4. The 6,144-token training cap drops long calls from updates. Long tool-heavy Browser
+   calls are the most likely to be dropped, so training leans toward short calls.
+   NOT MEASURED: the drop count goes to W&B as train/long_calls_dropped, not into
+   the queue logs -- check it there.
+5. One seed per stage, so differences between stages (e.g. s3's tool-refusal
+   collapse) could be run-to-run variance.
+6. Small evals (50 FRAMES questions); FRAMES exact match is stricter than the
+   paper's LLM-judge accuracy.
+7. The s3 eval failed partly on timeouts: 41/100 ResearchQA and 30/50 FRAMES items.

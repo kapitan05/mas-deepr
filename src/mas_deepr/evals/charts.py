@@ -15,11 +15,7 @@ import polars as pl
 from matplotlib.figure import Figure
 
 from mas_deepr.evals.stats import bootstrap_ci
-
-
-def _ok(df: pl.DataFrame) -> pl.DataFrame:
-    """Rows without an infra error -- the accuracy denominator."""
-    return df.filter(pl.col("error").is_null())
+from mas_deepr.evals.summary import ErrorPolicy, scored_rows
 
 
 def _mean(series: pl.Series) -> float:
@@ -31,10 +27,13 @@ def accuracy_comparison_chart(
     *,
     models: list[str] | None = None,
     title: str = "Percentage of questions answered correctly",
+    errors: ErrorPolicy = "as_zero",
 ) -> Figure:
     """Grouped bar chart: x = benchmark, one bar per model, y = mean
-    ``score * 100`` with 95% bootstrap-CI error bars."""
-    data = _ok(df)
+    ``score * 100`` with 95% bootstrap-CI error bars. ``errors`` as in
+    ``evals/summary.py::scored_rows`` -- the default matches
+    summary.parquet's ``score_mean_all`` (#13)."""
+    data = scored_rows(df, errors=errors)
     model_order = models or sorted(data["model"].unique().to_list())
     benchmarks = sorted(data["source"].unique().to_list())
 
@@ -78,10 +77,12 @@ def cost_latency_chart(
     *,
     models: list[str] | None = None,
     title: str = "Full-run cost vs. latency",
+    errors: ErrorPolicy = "as_zero",
 ) -> Figure:
     """Labeled scatter: x = mean full-run latency (s), y = mean full-run
-    cost (USD), one point per model (averaged across all benchmarks)."""
-    data = _ok(df)
+    cost (USD), one point per model (averaged across all benchmarks), over
+    the same rows as the accuracy chart and summary.parquet (#13)."""
+    data = scored_rows(df, errors=errors)
     model_order = models or sorted(data["model"].unique().to_list())
 
     fig, ax = plt.subplots(figsize=(6.5, 5))
@@ -144,10 +145,13 @@ def training_progress_chart(
     return fig
 
 
-def comparison_table(df: pl.DataFrame) -> pl.DataFrame:
+def comparison_table(
+    df: pl.DataFrame, *, errors: ErrorPolicy = "as_zero"
+) -> pl.DataFrame:
     """Metric x model matrix: one row per (benchmark, metric), one column
-    per model. Mirrors ``benchmark_prompted_models.py``'s transposed table."""
-    data = _ok(df)
+    per model. Mirrors ``benchmark_prompted_models.py``'s transposed table.
+    Same rows as the charts and summary.parquet (#13)."""
+    data = scored_rows(df, errors=errors)
     models = sorted(data["model"].unique().to_list())
     benchmarks = sorted(data["source"].unique().to_list())
 

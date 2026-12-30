@@ -33,6 +33,8 @@ class LLMCallRecord(BaseModel):
     error: str | None = None
     memory_strategy: str | None = None  # Phase 3: which memory strategy ran this call
     pass_index: int | None = None  # Phase 3: which memory pass this call belongs to
+    # finish_reason == "length": the reply hit its max_tokens cap (item 8c).
+    truncated: bool = False
 
 
 class ToolCallRecord(BaseModel):
@@ -94,6 +96,7 @@ class TelemetryTracker:
         error: str | None = None,
         memory_strategy: str | None = None,
         pass_index: int | None = None,
+        truncated: bool = False,
     ) -> LLMCallRecord:
         rec = LLMCallRecord(
             run_id=self.run_id,
@@ -108,6 +111,7 @@ class TelemetryTracker:
             error=error,
             memory_strategy=memory_strategy,
             pass_index=pass_index,
+            truncated=truncated,
         )
         line = json.dumps(rec.model_dump(), ensure_ascii=False)
         with self._lock, self.sink.open("a", encoding="utf-8") as f:
@@ -204,6 +208,7 @@ _LLM_CALL_SCHEMA: dict[str, type[pl.DataType]] = {
     "error": pl.Utf8,
     "memory_strategy": pl.Utf8,
     "pass_index": pl.Int64,
+    "truncated": pl.Boolean,
 }
 
 _TOOL_CALL_SCHEMA: dict[str, type[pl.DataType]] = {

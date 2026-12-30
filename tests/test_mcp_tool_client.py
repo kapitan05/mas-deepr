@@ -86,3 +86,22 @@ async def test_outer_context_manager_delegates_to_underlying_client() -> None:
     assert client_cls.call_count == 1
     assert instance.__aenter__.call_count == 2
     assert instance.__aexit__.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_upstream_rate_limit_tool_error_is_not_retried() -> None:
+    """#19: FastMCP turns an upstream 429 into ToolError("Rate limited by
+    upstream API..."); retrying it 3x at ~1 s only added load. The server
+    backs off itself now, so the client returns the failure at once."""
+    from fastmcp.exceptions import ToolError
+
+    client_cls, instances = _make_fake_client_cls()
+    with patch("mas_deepr.tools.mcp_client.Client", client_cls):
+        mcp_client = MCPToolClient(url="http://unused")
+        instances[0].call_tool = AsyncMock(
+            side_effect=ToolError("Rate limited by upstream API, please retry later")
+        )
+        out = await mcp_client.call("semantic_scholar_search", query="x")
+
+    assert instances[0].call_tool.call_count == 1
+    assert "Rate limited" in out

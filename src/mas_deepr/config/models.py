@@ -25,6 +25,11 @@ class ModelSpec(BaseModel):
     # to the judge endpoint (backwards compatible with gpt-5-mini).
     api_base_url: str | None = None
     api_key_env: str | None = None  # name of the env var holding the API key
+    # True => the endpoint is our own vLLM even though it is routed like a
+    # hosted API (api_base_url) -- ART-served GRPO checkpoints, step 0
+    # included. Such endpoints get the same output caps, sampling profile and
+    # timeout as self-hosted models (item 8); see ``serves_vllm``.
+    vllm_endpoint: bool = False
     # False => this model can't do OpenAI-style function calling; the Browser
     # role needs the prompted-JSON-tools fallback (agents/topology.py).
     supports_native_tools: bool = True
@@ -68,6 +73,13 @@ class ModelSpec(BaseModel):
     # trained student (Qwen3 + hermes parser). See agents/tool_call_guard.py.
     final_turn_keeps_tools: bool = False
 
+    @property
+    def serves_vllm(self) -> bool:
+        """Self-hosted vLLM or an ART checkpoint endpoint -- where the
+        per-role max_tokens caps, the Qwen eval sampling profile (top_k is a
+        vLLM extension) and the longer self-hosted timeout apply."""
+        return self.self_hosted or self.vllm_endpoint
+
     def resolved_api_key(self) -> str | None:
         """The API key for this spec, read from ``api_key_env`` if set."""
         if self.api_key_env is None:
@@ -81,6 +93,19 @@ MODEL_REGISTRY: dict[str, ModelSpec] = {
         ModelSpec(
             key="qwen3-4b",
             model_id="Qwen/Qwen3-4B",
+            family="qwen3",
+            params_b=4,
+            input_price_per_mtok=0.03,
+            output_price_per_mtok=0.09,
+        ),
+        # GRPO base model for the self-hosted (LoRA on one 24 GB GPU) runs:
+        # the non-thinking July 2025 update of Qwen3-4B. Native context is
+        # 262k tokens, but it's served and trained at 32,768 (rl/
+        # local_backend.py) -- the token-budget guard's default window,
+        # so context_window_tokens stays unset. Prices as qwen3-4b above.
+        ModelSpec(
+            key="qwen3-4b-instruct-2507",
+            model_id="Qwen/Qwen3-4B-Instruct-2507",
             family="qwen3",
             params_b=4,
             input_price_per_mtok=0.03,
